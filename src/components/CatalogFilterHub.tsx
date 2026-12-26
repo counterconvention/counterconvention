@@ -209,9 +209,12 @@ export const CatalogFilterHub: React.FC<Props> = ({
       </div>
 
       {/* Full-width Aligned Promo Switch Bar */}
-      <div
+      <button
+        type="button"
+        role="switch"
+        aria-checked={onlyPromos}
         onClick={() => onTogglePromos(!onlyPromos)}
-        className={`w-full px-3.5 py-2.5 rounded-xl border transition-all cursor-pointer flex items-center justify-between shadow-2xs ${
+        className={`w-full px-3.5 py-2.5 rounded-xl border transition-all cursor-pointer flex items-center justify-between text-left shadow-2xs ${
           onlyPromos
             ? 'bg-neutral-900 border-neutral-900 text-white'
             : 'bg-neutral-50/80 hover:bg-neutral-100/80 border-neutral-200/80 text-neutral-800'
@@ -228,6 +231,7 @@ export const CatalogFilterHub: React.FC<Props> = ({
         </div>
 
         <div
+          aria-hidden="true"
           className={`w-10 h-6 rounded-full transition-colors relative shrink-0 ${
             onlyPromos ? 'bg-emerald-500' : 'bg-neutral-300'
           }`}
@@ -238,38 +242,46 @@ export const CatalogFilterHub: React.FC<Props> = ({
             }`}
           />
         </div>
-      </div>
+      </button>
 
-      {/* Category Horizontal Pills */}
+      {/* Category Horizontal Pills (only populated categories + Todos + active) */}
       <div className="flex items-center justify-between gap-3 pt-1 border-t border-neutral-100 overflow-hidden">
         <div className="flex items-center gap-1.5 overflow-x-auto py-1 scrollbar-none flex-1">
-          {categories.map((cat) => {
-            const isSelected = selectedCategory === cat.id;
-            const count = categoryCounts[cat.id] ?? 0;
-            return (
-              <button
-                key={cat.id}
-                onClick={() => onSelectCategory(cat.id)}
-                className={`h-8 sm:h-8.5 px-3 rounded-xl text-xs font-semibold whitespace-nowrap transition-all flex items-center justify-center gap-1.5 cursor-pointer shrink-0 ${
-                  isSelected
-                    ? 'bg-neutral-900 text-white shadow-2xs'
-                    : 'bg-neutral-50 hover:bg-neutral-100 text-neutral-700 border border-neutral-200/70'
-                }`}
-              >
-                <span>{cat.label}</span>
-                <span
-                  className={`text-[10px] px-1.5 py-0.2 rounded-full font-medium ${
-                    isSelected ? 'bg-white/20 text-white' : 'bg-neutral-200/70 text-neutral-600'
+          {categories
+            .filter(
+              (cat) =>
+                cat.id === 'Todos' ||
+                selectedCategory === cat.id ||
+                (categoryCounts[cat.id] ?? 0) > 0
+            )
+            .map((cat) => {
+              const isSelected = selectedCategory === cat.id;
+              const count = categoryCounts[cat.id] ?? 0;
+              return (
+                <button
+                  key={cat.id}
+                  type="button"
+                  onClick={() => onSelectCategory(cat.id)}
+                  className={`h-8 sm:h-8.5 px-3 rounded-xl text-xs font-semibold whitespace-nowrap transition-all flex items-center justify-center gap-1.5 cursor-pointer shrink-0 ${
+                    isSelected
+                      ? 'bg-neutral-900 text-white shadow-2xs'
+                      : 'bg-neutral-50 hover:bg-neutral-100 text-neutral-700 border border-neutral-200/70'
                   }`}
                 >
-                  {count}
-                </span>
-              </button>
-            );
-          })}
+                  <span>{cat.label}</span>
+                  <span
+                    className={`text-[10px] px-1.5 py-0.2 rounded-full font-medium tabular-nums ${
+                      isSelected ? 'bg-white/20 text-white' : 'bg-neutral-200/70 text-neutral-600'
+                    }`}
+                  >
+                    {count}
+                  </span>
+                </button>
+              );
+            })}
         </div>
 
-        <span className="text-[11px] text-neutral-400 font-medium whitespace-nowrap shrink-0 hidden sm:inline-block">
+        <span className="text-[11px] text-neutral-400 font-medium whitespace-nowrap shrink-0 hidden sm:inline-block tabular-nums">
           <strong>{totalResults}</strong> {totalResults === 1 ? 'produto' : 'produtos'}
         </span>
       </div>

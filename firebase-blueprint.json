@@ -1,0 +1,156 @@
+{
+  "entities": {
+    "StorePublicSettings": {
+      "title": "StorePublicSettings",
+      "description": "Public storefront configuration for Counter.",
+      "type": "object",
+      "properties": {
+        "storeName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "tagline": { "type": "string", "maxLength": 200 },
+        "nicheDescription": { "type": "string", "maxLength": 160 },
+        "catalogSubtitle": { "type": "string", "maxLength": 400 },
+        "currencySymbol": { "type": "string", "maxLength": 10 },
+        "bannerEnabled": { "type": "boolean" },
+        "bannerText": { "type": "string", "maxLength": 220 },
+        "whatsappEnabled": { "type": "boolean" },
+        "whatsappNumber": { "type": "string", "maxLength": 30 },
+        "whatsappDisplay": { "type": "string", "maxLength": 40 },
+        "instagramEnabled": { "type": "boolean" },
+        "instagramUser": { "type": "string", "maxLength": 80 },
+        "instagramUrl": { "type": "string", "maxLength": 300 },
+        "instagramBio": { "type": "string", "maxLength": 400 },
+        "instagramFollowers": { "type": "string", "maxLength": 40 },
+        "instagramPostsCount": { "type": "number" },
+        "instagramPosts": { "type": "array" },
+        "discordEnabled": { "type": "boolean" },
+        "discordUrl": { "type": "string", "maxLength": 300 },
+        "discordServerName": { "type": "string", "maxLength": 100 },
+        "discordDisplay": { "type": "string", "maxLength": 100 },
+        "email": { "type": "string", "maxLength": 160 },
+        "landline": { "type": "string", "maxLength": 40 },
+        "address": { "type": "string", "maxLength": 240 },
+        "cityState": { "type": "string", "maxLength": 120 },
+        "openingHours": { "type": "string", "maxLength": 160 },
+        "googleMapsUrl": { "type": "string", "maxLength": 400 },
+        "freeShippingMinimum": { "type": "number" },
+        "pixKey": { "type": "string", "maxLength": 160 },
+        "lowStockThreshold": { "type": "number" },
+        "categories": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["storeName", "updatedAt"]
+    },
+    "StoreAdminPrivateConfig": {
+      "title": "StoreAdminPrivateConfig",
+      "description": "Private admin-only configuration (Discord webhook URL, local admin PIN, backup webhook).",
+      "type": "object",
+      "properties": {
+        "adminPin": { "type": "string", "maxLength": 32 },
+        "discordWebhookUrl": { "type": "string", "maxLength": 400 },
+        "backupWebhookUrl": { "type": "string", "maxLength": 400 },
+        "backupWebhookToken": { "type": "string", "maxLength": 200 },
+        "backupAutoFrequency": { "type": "string", "enum": ["manual", "daily", "weekly"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["updatedAt"]
+    },
+    "Product": {
+      "title": "Product",
+      "description": "Catalog product item (physical or digital) sold in Counter.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "salePrice": { "type": "number" },
+        "costPrice": { "type": "number" },
+        "promoPrice": { "type": "number" },
+        "isPromo": { "type": "boolean" },
+        "isFeatured": { "type": "boolean" },
+        "fabric": { "type": "string", "maxLength": 160 },
+        "sku": { "type": "string", "maxLength": 80 },
+        "colors": { "type": "array" },
+        "sizes": { "type": "array" },
+        "images": { "type": "array" },
+        "description": { "type": "string", "maxLength": 2000 },
+        "sizeSystem": { "type": "string", "enum": ["letter", "numeric", "generic"] },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "category", "salePrice", "colors", "sizes", "images", "description", "createdAt", "updatedAt"]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "Customer order submitted from checkout (contains PII; readable only by admins).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "items": { "type": "array" },
+        "subtotal": { "type": "number" },
+        "discount": { "type": "number" },
+        "total": { "type": "number" },
+        "totalCost": { "type": "number" },
+        "totalProfit": { "type": "number" },
+        "customer": { "type": "object" },
+        "status": { "type": "string", "enum": ["Pendente", "Em Separação", "Concluído", "Cancelado"] },
+        "whatsappMessage": { "type": "string", "maxLength": 6000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "clientMetadata": { "type": "object" }
+      },
+      "required": ["id", "items", "subtotal", "discount", "total", "totalCost", "totalProfit", "customer", "status", "whatsappMessage", "createdAt"]
+    },
+    "AdminNotification": {
+      "title": "AdminNotification",
+      "description": "Operational notifications restricted strictly to admins.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "message": { "type": "string", "minLength": 1, "maxLength": 600 },
+        "type": { "type": "string", "enum": ["promo", "order", "alert", "info"] },
+        "isRead": { "type": "boolean" },
+        "link": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "title", "message", "type", "isRead", "createdAt"]
+    },
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Authorized admin UID registry document.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "maxLength": 160 },
+        "role": { "type": "string", "enum": ["admin"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "role", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/storeSettings/{docId}": {
+      "schema": { "$ref": "#/entities/StorePublicSettings" },
+      "description": "Public storefront configuration (single document 'public')."
+    },
+    "/storePrivate/{docId}": {
+      "schema": { "$ref": "#/entities/StoreAdminPrivateConfig" },
+      "description": "Admin-only private secrets ('adminConfig')."
+    },
+    "/products/{productId}": {
+      "schema": { "$ref": "#/entities/Product" },
+      "description": "Public product catalog managed by admins."
+    },
+    "/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/Order" },
+      "description": "Customer orders containing PII. Public create on checkout; read/list/update/delete strictly admin-only."
+    },
+    "/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/AdminNotification" },
+      "description": "Operational notifications restricted strictly to admins."
+    },
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Admin role registry."
+    }
+  }
+}

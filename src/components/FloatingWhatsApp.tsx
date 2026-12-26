@@ -1,123 +1,151 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useStore } from '../context/StoreContext';
 import { WhatsAppIcon } from './icons/WhatsAppIcon';
 import { DiscordIcon } from './icons/DiscordIcon';
-import { MessageSquare, X } from 'lucide-react';
+import { getConfiguredFloatingChannels, ContactChannelItem } from '../utils/storeConfig';
+import { MessageSquare, X, Mail, Phone, Instagram } from 'lucide-react';
 
 export const FloatingWhatsApp: React.FC = () => {
   const { settings, currentView } = useStore();
   const [isOpen, setIsOpen] = useState(false);
+  const containerRef = useRef<HTMLElement>(null);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleClickOutside = (e: MouseEvent) => {
+      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+        setIsOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setIsOpen(false);
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [isOpen]);
 
   // Hide in admin view
   if (currentView === 'admin') return null;
 
-  const isWaActive = settings.whatsappEnabled !== false;
-  const isDiscordActive = settings.discordEnabled !== false && Boolean(settings.discordUrl);
+  const channels = getConfiguredFloatingChannels(settings);
 
-  // If both channels are disabled, hide completely
-  if (!isWaActive && !isDiscordActive) return null;
+  // If no contact channel has been configured in Admin, hide completely
+  if (channels.length === 0) return null;
 
-  const cleanNumber = (settings.whatsappNumber || '').replace(/\D/g, '');
-  const waUrl = `https://wa.me/${cleanNumber || '5500000000000'}?text=${encodeURIComponent(
-    `Olá! Estou visitando a ${settings.storeName} e gostaria de mais informações sobre os produtos.`
-  )}`;
+  const renderChannelIcon = (id: ContactChannelItem['id'], white = false) => {
+    switch (id) {
+      case 'whatsapp':
+        return <WhatsAppIcon className={`w-5 h-5 ${white ? 'fill-white text-white' : 'text-[#25D366]'}`} />;
+      case 'instagram':
+        return <Instagram className={`w-4 h-4 ${white ? 'text-white' : 'text-pink-600'}`} />;
+      case 'discord':
+        return <DiscordIcon className={`w-4 h-4 ${white ? 'fill-white text-white' : 'text-[#5865F2]'}`} />;
+      case 'email':
+        return <Mail className={`w-4 h-4 ${white ? 'text-white' : 'text-neutral-700'}`} />;
+      case 'landline':
+        return <Phone className={`w-4 h-4 ${white ? 'text-white' : 'text-neutral-700'}`} />;
+    }
+  };
 
-  // If only WhatsApp is active
-  if (isWaActive && !isDiscordActive) {
+  // Single configured channel -> direct action button
+  if (channels.length === 1) {
+    const channel = channels[0];
+    const btnColorClass =
+      channel.id === 'whatsapp'
+        ? 'bg-[#25D366] hover:bg-[#20bd5a] shadow-emerald-900/20'
+        : channel.id === 'discord'
+        ? 'bg-[#5865F2] hover:bg-[#4752c4] shadow-indigo-900/20'
+        : 'bg-neutral-900 hover:bg-neutral-800 shadow-neutral-900/25';
+
     return (
       <aside
-        aria-label="Atendimento via WhatsApp"
-        className="fixed bottom-6 right-5 sm:right-6 z-30 flex items-center group select-none"
+        aria-label={`Fale conosco via ${channel.label}`}
+        className="fixed bottom-5 right-5 z-30 flex items-center group select-none"
       >
-        <span className="mr-3 px-3 py-1.5 rounded-xl bg-neutral-900/90 backdrop-blur-xs text-white text-xs font-semibold shadow-lg border border-neutral-800 opacity-0 group-hover:opacity-100 transition-all duration-200 pointer-events-none hidden sm:inline-block whitespace-nowrap translate-x-2 group-hover:translate-x-0">
-          Atendimento no WhatsApp
+        <span className="mr-3 px-3 py-1.5 rounded-xl bg-neutral-900/95 text-white text-xs font-semibold shadow-lg opacity-0 group-hover:opacity-100 transition-all duration-200 pointer-events-none hidden sm:inline-block whitespace-nowrap translate-x-2 group-hover:translate-x-0">
+          Fale Conosco · {channel.label}
         </span>
 
         <a
-          href={waUrl}
-          target="_blank"
-          rel="noopener noreferrer"
-          id="btn-floating-whatsapp"
-          aria-label="Iniciar conversa no WhatsApp oficial da loja"
-          title={`WhatsApp: ${settings.whatsappDisplay || 'Atendimento'}`}
-          className="relative w-12 h-12 sm:w-13 sm:h-13 rounded-full bg-[#25D366] hover:bg-[#20bd5a] text-white flex items-center justify-center shadow-lg shadow-emerald-900/25 transition-all duration-300 hover:scale-105 active:scale-95 cursor-pointer ring-4 ring-white/40"
+          href={channel.href}
+          target={channel.external ? '_blank' : undefined}
+          rel={channel.external ? 'noopener noreferrer' : undefined}
+          id="btn-floating-contact-single"
+          aria-label={`Fale conosco via ${channel.label}`}
+          title={`${channel.label}: ${channel.sublabel}`}
+          className={`w-12 h-12 rounded-full text-white flex items-center justify-center shadow-lg transition-transform duration-200 hover:scale-105 active:scale-95 ring-4 ring-white/70 ${btnColorClass}`}
         >
-          <WhatsAppIcon className="w-6 h-6 sm:w-7 sm:h-7 fill-white text-white drop-shadow-xs" />
+          {renderChannelIcon(channel.id, true)}
         </a>
       </aside>
     );
   }
 
-  // If only Discord is active
-  if (!isWaActive && isDiscordActive) {
-    return (
-      <aside
-        aria-label="Comunidade Discord"
-        className="fixed bottom-6 right-5 sm:right-6 z-30 flex items-center group select-none"
-      >
-        <span className="mr-3 px-3 py-1.5 rounded-xl bg-neutral-900/90 backdrop-blur-xs text-white text-xs font-semibold shadow-lg border border-neutral-800 opacity-0 group-hover:opacity-100 transition-all duration-200 pointer-events-none hidden sm:inline-block whitespace-nowrap translate-x-2 group-hover:translate-x-0">
-          Entrar no Discord
-        </span>
-
-        <a
-          href={settings.discordUrl}
-          target="_blank"
-          rel="noopener noreferrer"
-          id="btn-floating-discord"
-          aria-label="Entrar no servidor do Discord da loja"
-          title={`Discord: ${settings.discordServerName || 'Comunidade'}`}
-          className="relative w-12 h-12 sm:w-13 sm:h-13 rounded-full bg-[#5865F2] hover:bg-[#4752c4] text-white flex items-center justify-center shadow-lg shadow-indigo-900/25 transition-all duration-300 hover:scale-105 active:scale-95 cursor-pointer ring-4 ring-white/40"
-        >
-          <DiscordIcon className="w-6 h-6 sm:w-7 sm:h-7 fill-white text-white drop-shadow-xs" />
-        </a>
-      </aside>
-    );
-  }
-
-  // If both WhatsApp and Discord are active -> Elegant modular popout menu
+  // Multiple configured channels -> dynamic "Fale Conosco" popout menu
   return (
     <aside
-      aria-label="Canais de Atendimento e Comunidade"
-      className="fixed bottom-6 right-5 sm:right-6 z-30 flex flex-col items-end gap-2.5 select-none"
+      ref={containerRef}
+      aria-label="Fale Conosco"
+      className="fixed bottom-5 right-5 z-30 flex flex-col items-end gap-2.5 select-none"
     >
       {isOpen && (
-        <div className="flex flex-col gap-2 bg-white/95 backdrop-blur-md p-3 rounded-2xl shadow-xl border border-neutral-200 animate-in fade-in slide-in-from-bottom-2 duration-200">
-          <span className="text-[10px] uppercase font-bold tracking-wider text-neutral-400 px-2 pb-1 border-b border-neutral-100">
+        <div
+          role="menu"
+          className="w-60 bg-white/98 backdrop-blur-md p-2.5 rounded-2xl shadow-xl border border-neutral-200 flex flex-col gap-1.5 animate-in fade-in slide-in-from-bottom-2 duration-150"
+        >
+          <span className="text-[11px] font-bold text-neutral-500 px-2.5 pt-1 pb-1.5 border-b border-neutral-100">
             Fale Conosco
           </span>
 
-          <a
-            href={waUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            onClick={() => setIsOpen(false)}
-            className="flex items-center gap-2.5 px-3 py-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-900 font-semibold text-xs transition-colors cursor-pointer"
-          >
-            <WhatsAppIcon className="w-4 h-4 text-[#25D366]" />
-            <span>WhatsApp Oficial</span>
-          </a>
-
-          <a
-            href={settings.discordUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            onClick={() => setIsOpen(false)}
-            className="flex items-center gap-2.5 px-3 py-2 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-900 font-semibold text-xs transition-colors cursor-pointer"
-          >
-            <DiscordIcon className="w-4 h-4 text-[#5865F2]" />
-            <span>Comunidade Discord</span>
-          </a>
+          {channels.map((channel) => (
+            <a
+              key={channel.id}
+              href={channel.href}
+              role="menuitem"
+              target={channel.external ? '_blank' : undefined}
+              rel={channel.external ? 'noopener noreferrer' : undefined}
+              onClick={() => setIsOpen(false)}
+              className="flex items-center gap-3 px-2.5 py-2 rounded-xl hover:bg-neutral-100 text-neutral-900 transition-colors"
+            >
+              <div className="w-8 h-8 rounded-lg bg-neutral-100 flex items-center justify-center shrink-0">
+                {renderChannelIcon(channel.id, false)}
+              </div>
+              <div className="min-w-0">
+                <span className="block text-xs font-semibold text-neutral-900 leading-tight">
+                  {channel.label}
+                </span>
+                <span className="block text-[11px] text-neutral-500 truncate">
+                  {channel.sublabel}
+                </span>
+              </div>
+            </a>
+          ))}
         </div>
       )}
 
       <button
         type="button"
-        onClick={() => setIsOpen(!isOpen)}
-        aria-label="Abrir canais de contato"
-        title="Canais de Contato & Suporte"
-        className="w-12 h-12 sm:w-13 sm:h-13 rounded-full bg-neutral-900 hover:bg-neutral-800 text-white flex items-center justify-center shadow-lg transition-transform duration-200 hover:scale-105 active:scale-95 cursor-pointer ring-4 ring-white/60"
+        id="btn-floating-fale-conosco"
+        onClick={() => setIsOpen((prev) => !prev)}
+        aria-expanded={isOpen}
+        aria-label={isOpen ? 'Fechar canais de contato' : 'Abrir Fale Conosco'}
+        className="h-12 px-4 rounded-full bg-neutral-900 hover:bg-neutral-800 text-white font-semibold text-xs flex items-center justify-center gap-2 shadow-lg transition-all duration-200 hover:scale-[1.02] active:scale-95 cursor-pointer ring-4 ring-white/70 whitespace-nowrap"
       >
-        {isOpen ? <X className="w-5 h-5 text-white" /> : <MessageSquare className="w-5 h-5 text-white" />}
+        {isOpen ? (
+          <>
+            <X className="w-4 h-4 text-white" />
+            <span>Fechar</span>
+          </>
+        ) : (
+          <>
+            <MessageSquare className="w-4 h-4 text-white" />
+            <span>Fale Conosco</span>
+          </>
+        )}
       </button>
     </aside>
   );

@@ -8,6 +8,7 @@ import {
   LETTER_SIZES,
   NUMERIC_SIZES
 } from '../../types';
+import { compressImageFileToDataUrl } from '../../firebase';
 import {
   Plus,
   Search,
@@ -22,7 +23,9 @@ import {
   Check,
   Ruler,
   Boxes,
-  ShoppingBag
+  ShoppingBag,
+  Package,
+  Upload
 } from 'lucide-react';
 
 const createSizesForSystem = (
@@ -84,18 +87,21 @@ export const AdminProducts: React.FC<AdminProductsProps> = ({ onNavigateToStock 
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingProductId, setEditingProductId] = useState<string | null>(null);
 
+  // Inline delete confirm state (avoids window.confirm inside iframe)
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+
   // Form State
   const [formData, setFormData] = useState({
     name: '',
     category: 'Geral' as ProductCategory,
-    salePrice: 199.9,
-    costPrice: 85.0,
+    salePrice: 149.9,
+    costPrice: 70.0,
     isPromo: false,
-    promoPrice: 179.9,
+    promoPrice: 129.9,
     isFeatured: false,
-    fabric: 'Material de Alta Durabilidade',
-    colors: 'Preto, Prata',
-    images: '/src/assets/images/generic_product_headphones_1791981742572.jpg',
+    fabric: '',
+    colors: 'Preto',
+    images: '',
     description: '',
     sizeSystem: 'generic' as SizingType,
     sizes: [{ size: 'Único' as ProductSize, quantity: 10 }]
@@ -106,15 +112,15 @@ export const AdminProducts: React.FC<AdminProductsProps> = ({ onNavigateToStock 
     setFormData({
       name: '',
       category: categories[0] || 'Geral',
-      salePrice: 199.9,
-      costPrice: 85.0,
+      salePrice: 149.9,
+      costPrice: 70.0,
       isPromo: false,
-      promoPrice: 179.9,
+      promoPrice: 129.9,
       isFeatured: false,
-      fabric: 'Material de Alta Durabilidade',
-      colors: 'Preto, Prata',
-      images: '/src/assets/images/generic_product_headphones_1791981742572.jpg',
-      description: 'Produto com excelente acabamento, durabilidade e desempenho para o seu dia a dia.',
+      fabric: '',
+      colors: 'Preto',
+      images: '',
+      description: '',
       sizeSystem: 'generic',
       sizes: [{ size: 'Único' as ProductSize, quantity: 10 }]
     });
@@ -158,57 +164,75 @@ export const AdminProducts: React.FC<AdminProductsProps> = ({ onNavigateToStock 
       .filter(Boolean);
 
     const parsedImages = formData.images
-      .split(/[\n,]/)
-      .map((img) => img.trim())
-      .filter((img) => img.length > 0);
+      .split(/\r?\n/)
+      .flatMap((line) => {
+        const trimmed = line.trim();
+        if (!trimmed) return [];
+        if (trimmed.startsWith('data:')) return [trimmed];
+        return trimmed
+          .split(',')
+          .map((item) => item.trim())
+          .filter(Boolean);
+      });
 
-    const finalImages =
-      parsedImages.length > 0
-        ? parsedImages
-        : ['/src/assets/images/generic_product_backpack_1791981744366.jpg'];
-
-    const existingProd = editingProductId ? products.find((p) => p.id === editingProductId) : null;
-    const finalSizes = existingProd
-      ? existingProd.sizeSystem === formData.sizeSystem
-        ? existingProd.sizes
-        : createSizesForSystem(formData.sizeSystem, existingProd.sizes, 0)
-      : createSizesForSystem(formData.sizeSystem, undefined, 4);
+    const finalSizes = formData.sizes.map((s) => ({
+      size: s.size,
+      quantity: Math.max(0, Math.floor(Number(s.quantity) || 0))
+    }));
 
     if (editingProductId) {
       updateProduct(editingProductId, {
-        name: formData.name,
+        name: formData.name.trim(),
         category: formData.category,
         salePrice: Number(formData.salePrice),
         costPrice: Number(formData.costPrice),
         isPromo: formData.isPromo,
         promoPrice: formData.isPromo ? Number(formData.promoPrice) : undefined,
         isFeatured: formData.isFeatured,
-        fabric: formData.fabric,
+        fabric: formData.fabric.trim(),
         colors: parsedColors.length > 0 ? parsedColors : ['Única'],
-        images: finalImages,
-        description: formData.description,
+        images: parsedImages,
+        description: formData.description.trim(),
         sizeSystem: formData.sizeSystem,
         sizes: finalSizes
       });
     } else {
       addProduct({
-        name: formData.name,
+        name: formData.name.trim(),
         category: formData.category,
         salePrice: Number(formData.salePrice),
         costPrice: Number(formData.costPrice),
         isPromo: formData.isPromo,
         promoPrice: formData.isPromo ? Number(formData.promoPrice) : undefined,
         isFeatured: formData.isFeatured,
-        fabric: formData.fabric,
+        fabric: formData.fabric.trim(),
         colors: parsedColors.length > 0 ? parsedColors : ['Única'],
-        images: finalImages,
-        description: formData.description,
+        images: parsedImages,
+        description: formData.description.trim(),
         sizeSystem: formData.sizeSystem,
         sizes: finalSizes
       });
     }
 
     setIsModalOpen(false);
+  };
+
+  const handleImageFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const compressed = await compressImageFileToDataUrl(file, 900, 0.78);
+      setFormData((prev) => {
+        const existing = prev.images.trim();
+        return {
+          ...prev,
+          images: existing ? `${existing}\n${compressed}` : compressed
+        };
+      });
+    } catch (err) {
+      console.warn('Falha ao processar imagem do produto:', err);
+    }
+    e.target.value = '';
   };
 
   const filteredProducts = products.filter((p) => {
@@ -299,11 +323,18 @@ export const AdminProducts: React.FC<AdminProductsProps> = ({ onNavigateToStock 
                     <tr key={p.id} className="hover:bg-neutral-50/80 transition-colors">
                       <td className="py-3 px-4">
                         <div className="flex items-center gap-3">
-                          <img
-                            src={p.images[0]}
-                            alt={p.name}
-                            className="w-10 h-12 rounded-lg object-cover bg-neutral-100 shrink-0 border border-neutral-200"
-                          />
+                          {p.images[0] ? (
+                            <img
+                              src={p.images[0]}
+                              alt={p.name}
+                              referrerPolicy="no-referrer"
+                              className="w-10 h-12 rounded-lg object-cover bg-neutral-100 shrink-0 border border-neutral-200"
+                            />
+                          ) : (
+                            <div className="w-10 h-12 rounded-lg bg-neutral-100 shrink-0 border border-neutral-200 flex items-center justify-center text-neutral-400">
+                              <Package className="w-4 h-4" />
+                            </div>
+                          )}
                           <div>
                             <span className="font-bold text-neutral-900 block line-clamp-1">
                               {p.name}
@@ -384,16 +415,37 @@ export const AdminProducts: React.FC<AdminProductsProps> = ({ onNavigateToStock 
                           >
                             <Edit2 className="w-4 h-4" />
                           </button>
-                          <button
-                            onClick={() => {
-                              const ok = window.confirm(`Deseja excluir o produto "${p.name}"?`);
-                              if (ok) deleteProduct(p.id);
-                            }}
-                            className="p-1.5 text-neutral-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors cursor-pointer"
-                            title="Excluir Produto"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
+                          {confirmDeleteId === p.id ? (
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  deleteProduct(p.id);
+                                  setConfirmDeleteId(null);
+                                }}
+                                className="px-2 py-1 text-[11px] font-bold bg-rose-600 hover:bg-rose-700 text-white rounded-lg cursor-pointer"
+                              >
+                                Confirmar
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteId(null)}
+                                className="px-1.5 py-1 text-[11px] font-semibold text-neutral-500 hover:text-neutral-900 cursor-pointer"
+                              >
+                                Não
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteId(p.id)}
+                              className="p-1.5 text-neutral-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors cursor-pointer"
+                              title="Excluir Produto"
+                              aria-label={`Excluir ${p.name}`}
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -631,51 +683,47 @@ export const AdminProducts: React.FC<AdminProductsProps> = ({ onNavigateToStock 
                   </button>
                 </div>
 
-                {/* Grade de Tamanhos e Informação de Estoque Centralizado */}
+                {/* Grade de Tamanhos com Estoque Editável */}
                 <div className="p-3 bg-white rounded-xl border border-neutral-200/90 space-y-2.5">
                   <div className="flex items-center justify-between">
-                    <span className="text-[11px] font-bold text-neutral-700 uppercase tracking-wider">
-                      Tamanhos / Opções do Produto:
+                    <span className="text-[11px] font-bold text-neutral-700">
+                      Estoque por tamanho (unidades):
                     </span>
-                    <span className="text-[10px] text-amber-800 bg-amber-50 px-2 py-0.5 rounded-md font-semibold border border-amber-200">
-                      Estoque Centralizado
+                    <span className="text-[11px] text-neutral-500 tabular-nums">
+                      Total: <strong className="text-neutral-900">{formData.sizes.reduce((sum, s) => sum + s.quantity, 0)} un.</strong>
                     </span>
                   </div>
 
                   <div className="flex flex-wrap gap-2">
-                    {formData.sizes.map((s) => (
+                    {formData.sizes.map((s, idx) => (
                       <div
                         key={s.size}
-                        className="text-center min-w-[70px] p-2 rounded-xl bg-neutral-50 border border-neutral-200 shadow-2xs"
+                        className="text-center min-w-[78px] p-2 rounded-xl bg-neutral-50 border border-neutral-200 space-y-1"
                       >
-                        <span className="font-extrabold text-neutral-900 text-xs block">
+                        <label
+                          htmlFor={`size-stock-${s.size}`}
+                          className="font-bold text-neutral-900 text-xs block"
+                        >
                           {s.size}
-                        </span>
-                        <span className={`text-[10px] font-bold mt-0.5 block ${
-                          s.quantity === 0 ? 'text-rose-600' : 'text-neutral-500'
-                        }`}>
-                          {editingProductId ? `${s.quantity} un.` : 'Ativo'}
-                        </span>
+                        </label>
+                        <input
+                          id={`size-stock-${s.size}`}
+                          type="number"
+                          min="0"
+                          value={s.quantity}
+                          onChange={(e) => {
+                            const val = Math.max(0, parseInt(e.target.value, 10) || 0);
+                            setFormData({
+                              ...formData,
+                              sizes: formData.sizes.map((item, i) =>
+                                i === idx ? { ...item, quantity: val } : item
+                              )
+                            });
+                          }}
+                          className="w-16 px-2 py-1 text-center text-xs font-bold bg-white border border-neutral-300 rounded-lg tabular-nums"
+                        />
                       </div>
                     ))}
-                  </div>
-
-                  <div className="p-2.5 rounded-xl bg-amber-50/70 border border-amber-200/70 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
-                    <p className="text-[11px] text-amber-950 leading-relaxed">
-                      <strong>Gestão em Estoque:</strong> O catálogo é focado na apresentação visual. As unidades e reposição de cada tamanho são gerenciadas na aba <strong>Estoque</strong>, refletindo instantaneamente no catálogo e em todo o site.
-                    </p>
-                    {editingProductId && onNavigateToStock && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setIsModalOpen(false);
-                          onNavigateToStock(formData.name);
-                        }}
-                        className="px-3 py-1.5 bg-neutral-900 hover:bg-neutral-800 text-white font-bold text-[11px] rounded-lg transition-colors cursor-pointer shrink-0"
-                      >
-                        Gerenciar no Estoque &rarr;
-                      </button>
-                    )}
                   </div>
                 </div>
               </div>
@@ -683,27 +731,39 @@ export const AdminProducts: React.FC<AdminProductsProps> = ({ onNavigateToStock 
               {/* Cores */}
               <div>
                 <label className="font-semibold text-neutral-700 block mb-1">
-                  Cores Disponíveis (separadas por vírgula)
+                  Cores / Variações (separadas por vírgula)
                 </label>
                 <input
                   type="text"
                   value={formData.colors}
                   onChange={(e) => setFormData({ ...formData, colors: e.target.value })}
-                  placeholder="Ex: Off-white, Terracota, Verde Oliva"
+                  placeholder="Ex: Preto, Branco, Cinza"
                   className="w-full px-3 py-2 text-xs rounded-xl border border-neutral-300 bg-neutral-50/50"
                 />
               </div>
 
               {/* Imagens */}
               <div>
-                <label className="font-semibold text-neutral-700 block mb-1">
-                  URLs das Fotos (uma por linha ou separadas por vírgula)
-                </label>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="font-semibold text-neutral-700">
+                    Fotos do Produto (URL por linha ou envio direto)
+                  </label>
+                  <label className="text-xs font-semibold text-neutral-700 hover:text-neutral-950 inline-flex items-center gap-1 cursor-pointer underline">
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>Enviar foto</span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      onChange={handleImageFileUpload}
+                      className="sr-only"
+                    />
+                  </label>
+                </div>
                 <textarea
                   rows={2}
                   value={formData.images}
                   onChange={(e) => setFormData({ ...formData, images: e.target.value })}
-                  placeholder="https://..."
+                  placeholder="https://... (opcional)"
                   className="w-full px-3 py-2 text-xs rounded-xl border border-neutral-300 bg-neutral-50/50 font-mono text-[11px]"
                 />
               </div>
@@ -711,37 +771,58 @@ export const AdminProducts: React.FC<AdminProductsProps> = ({ onNavigateToStock 
               {/* Descrição */}
               <div>
                 <label className="font-semibold text-neutral-700 block mb-1">
-                  Descrição dos Detalhes da Peça
+                  Descrição do Produto
                 </label>
                 <textarea
                   rows={2}
                   value={formData.description}
                   onChange={(e) => setFormData({ ...formData, description: e.target.value })}
+                  placeholder="Detalhes, materiais, medidas ou diferenciais do produto."
                   className="w-full px-3 py-2 text-xs rounded-xl border border-neutral-300 bg-neutral-50/50 resize-none"
                 />
               </div>
 
               {/* Promo & Destaque Toggles */}
-              <div className="flex items-center gap-6 pt-2">
-                <label className="flex items-center gap-2 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={formData.isFeatured}
-                    onChange={(e) => setFormData({ ...formData, isFeatured: e.target.checked })}
-                    className="rounded-sm text-rose-600 focus:ring-rose-500"
-                  />
-                  <span className="font-medium text-neutral-800">Destaque no Catálogo</span>
-                </label>
+              <div className="space-y-3 pt-2">
+                <div className="flex flex-wrap items-center gap-6">
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={formData.isFeatured}
+                      onChange={(e) => setFormData({ ...formData, isFeatured: e.target.checked })}
+                      className="rounded-sm text-neutral-900 focus:ring-neutral-900"
+                    />
+                    <span className="font-medium text-neutral-800">Destaque no Catálogo</span>
+                  </label>
 
-                <label className="flex items-center gap-2 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={formData.isPromo}
-                    onChange={(e) => setFormData({ ...formData, isPromo: e.target.checked })}
-                    className="rounded-sm text-rose-600 focus:ring-rose-500"
-                  />
-                  <span className="font-medium text-neutral-800">Peça em Oferta</span>
-                </label>
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={formData.isPromo}
+                      onChange={(e) => setFormData({ ...formData, isPromo: e.target.checked })}
+                      className="rounded-sm text-neutral-900 focus:ring-neutral-900"
+                    />
+                    <span className="font-medium text-neutral-800">Produto em Oferta</span>
+                  </label>
+                </div>
+
+                {formData.isPromo && (
+                  <div className="max-w-xs">
+                    <label className="font-semibold text-neutral-700 block mb-1">
+                      Preço Promocional (R$) *
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      required={formData.isPromo}
+                      value={formData.promoPrice}
+                      onChange={(e) =>
+                        setFormData({ ...formData, promoPrice: parseFloat(e.target.value) || 0 })
+                      }
+                      className="w-full px-3 py-2 text-xs rounded-xl border border-neutral-300 bg-white tabular-nums"
+                    />
+                  </div>
+                )}
               </div>
 
               {/* Submit Buttons */}
@@ -757,7 +838,7 @@ export const AdminProducts: React.FC<AdminProductsProps> = ({ onNavigateToStock 
                   type="submit"
                   className="px-5 py-2 text-xs font-bold text-white bg-neutral-900 hover:bg-neutral-800 rounded-xl shadow-xs"
                 >
-                  Salvar Peça no Catálogo
+                  Salvar Produto no Catálogo
                 </button>
               </div>
             </form>

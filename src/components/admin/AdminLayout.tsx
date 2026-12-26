@@ -8,6 +8,8 @@ import { AdminNotifications } from './AdminNotifications';
 import { AdminCsv } from './AdminCsv';
 import { AdminSettings } from './AdminSettings';
 import { AdminCategories } from './AdminCategories';
+import { cleanTextField } from '../../utils/storeConfig';
+import { BrandLogo } from '../BrandLogo';
 import {
   LayoutDashboard,
   ShoppingBag,
@@ -17,7 +19,11 @@ import {
   Bell,
   FileSpreadsheet,
   Settings,
-  ArrowLeft
+  ArrowLeft,
+  LogOut,
+  Cloud,
+  Check,
+  Loader2
 } from 'lucide-react';
 
 export type AdminTab =
@@ -33,23 +39,61 @@ export type AdminTab =
 export const AdminLayout: React.FC = () => {
   const {
     setCurrentView,
+    logoutAdmin,
     orders,
     lowStockProducts,
     outOfStockProducts,
     unreadNotificationsCount,
-    settings
+    settings,
+    isFirebaseAdmin,
+    firebaseUser,
+    loginAdminWithGoogle,
+    syncLocalStateToCloud
   } = useStore();
 
   const [activeTab, setActiveTab] = useState<AdminTab>('dashboard');
   const [stockSearchTarget, setStockSearchTarget] = useState<string>('');
+  const [syncBusy, setSyncBusy] = useState(false);
+  const [syncMessage, setSyncMessage] = useState<string | null>(null);
 
+  const handleConnectGoogleAndSync = async () => {
+    setSyncBusy(true);
+    setSyncMessage(null);
+    const loginRes = await loginAdminWithGoogle();
+    if (!loginRes.success) {
+      setSyncBusy(false);
+      if (loginRes.error) setSyncMessage(loginRes.error);
+      return;
+    }
+    const syncRes = await syncLocalStateToCloud();
+    setSyncBusy(false);
+    setSyncMessage(syncRes.message);
+    setTimeout(() => setSyncMessage(null), 5000);
+  };
+
+  const handleManualCloudSync = async () => {
+    setSyncBusy(true);
+    setSyncMessage(null);
+    const res = await syncLocalStateToCloud();
+    setSyncBusy(false);
+    setSyncMessage(res.message);
+    setTimeout(() => setSyncMessage(null), 4000);
+  };
+
+  const storeName = cleanTextField(settings.storeName) || 'Counter';
   const pendingOrdersCount = orders.filter((o) => o.status === 'Pendente').length;
   const totalCriticalStock = lowStockProducts.length + outOfStockProducts.length;
 
-  const navItems: { id: AdminTab; label: string; icon: React.ReactNode; badge?: number; badgeColor?: string }[] = [
+  const navItems: {
+    id: AdminTab;
+    label: string;
+    icon: React.ReactNode;
+    badge?: number;
+    badgeColor?: string;
+  }[] = [
     {
       id: 'dashboard',
-      label: 'Dashboard',
+      label: 'Resumo',
       icon: <LayoutDashboard className="w-4 h-4" />
     },
     {
@@ -67,7 +111,8 @@ export const AdminLayout: React.FC = () => {
       label: 'Estoque',
       icon: <Boxes className="w-4 h-4" />,
       badge: totalCriticalStock > 0 ? totalCriticalStock : undefined,
-      badgeColor: outOfStockProducts.length > 0 ? 'bg-rose-600 text-white' : 'bg-amber-600 text-white'
+      badgeColor:
+        outOfStockProducts.length > 0 ? 'bg-rose-600 text-white' : 'bg-amber-600 text-white'
     },
     {
       id: 'orders',
@@ -97,73 +142,74 @@ export const AdminLayout: React.FC = () => {
 
   return (
     <div className="min-h-screen bg-neutral-100/70 text-neutral-800">
-      {/* Top Header - Standardized with Customer Header Pattern */}
-      <header className="sticky top-0 z-40 bg-white/95 backdrop-blur-md border-b border-neutral-200/80 shadow-xs">
+      {/* Top Admin Header */}
+      <header className="sticky top-0 z-40 bg-white/95 backdrop-blur-md border-b border-neutral-200/80">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-          <div className="h-18 flex items-center justify-between gap-4">
-            {/* Left: Store Emblem + Store Name + Technical Admin Label */}
-            <div
-              className="flex items-center gap-3 cursor-pointer group shrink-0"
+          <div className="h-16 flex items-center justify-between gap-4">
+            {/* Left: Counter Logo + Wordmark */}
+            <button
+              type="button"
               onClick={() => setActiveTab('dashboard')}
+              className="flex items-center gap-3 cursor-pointer group shrink-0 text-left"
             >
-              {/* Store Icon Emblem - Identical to customer header */}
-              <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-neutral-900 via-neutral-800 to-rose-950 text-white flex items-center justify-center shadow-md shadow-neutral-900/10 transition-transform group-hover:scale-105 shrink-0">
-                <svg
-                  className="w-6 h-6 text-rose-200"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.75"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                >
-                  <path d="M12 2L2 7l10 5 10-5-10-5z" />
-                  <path d="M2 17l10 5 10-5" />
-                  <path d="M2 12l10 5 10-5" />
-                </svg>
-              </div>
-
-              <div>
-                <span className="text-lg sm:text-xl font-extrabold tracking-tight text-neutral-900 block leading-tight group-hover:text-rose-900 transition-colors font-sans">
-                  {settings.storeName}
+              <BrandLogo
+                alt={`Logo ${storeName}`}
+                sizeClass="w-10 h-10"
+                radiusClass="rounded-lg"
+              />
+              <div className="flex items-baseline gap-2">
+                <span className="text-lg font-extrabold tracking-tight text-neutral-900 whitespace-nowrap">
+                  {storeName}
                 </span>
-                <span className="text-[11px] font-medium tracking-widest uppercase text-neutral-500 hidden sm:block">
-                  Painel de Gestão
+                <span className="text-xs font-medium text-neutral-400 hidden sm:inline whitespace-nowrap">
+                  · Painel Administrativo
                 </span>
               </div>
-            </div>
+            </button>
 
-            {/* Right: Quick Operational Indicators & Standardized Return Button */}
-            <div className="flex items-center gap-2 sm:gap-2.5">
-              <div className="hidden sm:flex items-center gap-1.5 text-xs font-semibold px-3 py-1.5 rounded-xl bg-neutral-100 text-neutral-700 border border-neutral-200">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-600" />
-                <span>Loja Online</span>
-              </div>
-
+            {/* Right: Return to Store & Lock Session */}
+            <div className="flex items-center gap-2 shrink-0">
               <button
+                type="button"
                 onClick={() => setCurrentView('catalog')}
                 id="btn-back-to-catalog"
-                title="Voltar ao Catálogo do Cliente"
-                className="h-10 px-3.5 sm:px-4 rounded-xl bg-neutral-900 hover:bg-neutral-800 text-white font-semibold text-xs sm:text-sm flex items-center justify-center gap-2 transition-all shadow-xs hover:shadow-md active:scale-97 cursor-pointer"
+                className="h-9 px-3.5 rounded-xl bg-neutral-900 hover:bg-neutral-800 text-white font-semibold text-xs inline-flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
               >
-                <ArrowLeft className="w-4 h-4 text-rose-300 shrink-0" />
+                <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
                 <span>Voltar à Loja</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={logoutAdmin}
+                id="btn-admin-logout"
+                title="Bloquear acesso ao painel"
+                aria-label="Sair do painel administrativo"
+                className="h-9 px-3 rounded-xl border border-neutral-200 bg-white hover:bg-neutral-100 text-neutral-600 hover:text-neutral-900 font-semibold text-xs inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <LogOut className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden sm:inline">Sair</span>
               </button>
             </div>
           </div>
         </div>
 
-        {/* Technical, Clean Navigation Bar */}
-        <div className="border-t border-neutral-200/80 bg-neutral-50/90 backdrop-blur-xs">
+        {/* Navigation Tabs */}
+        <nav
+          aria-label="Navegação do painel administrativo"
+          className="border-t border-neutral-200/80 bg-neutral-50/90"
+        >
           <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
             <div className="flex items-center gap-1.5 overflow-x-auto py-2 scrollbar-none">
               {navItems.map((item) => (
                 <button
                   key={item.id}
+                  type="button"
+                  id={`btn-admin-tab-${item.id}`}
                   onClick={() => setActiveTab(item.id)}
-                  className={`min-h-[40px] px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-2 transition-all shrink-0 cursor-pointer ${
+                  className={`min-h-[38px] px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-2 transition-colors shrink-0 whitespace-nowrap cursor-pointer ${
                     activeTab === item.id
-                      ? 'bg-neutral-900 text-white shadow-2xs font-bold'
+                      ? 'bg-neutral-900 text-white'
                       : 'text-neutral-600 hover:text-neutral-950 hover:bg-neutral-200/70'
                   }`}
                 >
@@ -171,8 +217,10 @@ export const AdminLayout: React.FC = () => {
                   <span>{item.label}</span>
                   {item.badge !== undefined && (
                     <span
-                      className={`text-[10px] px-1.5 py-0.5 rounded-full font-bold ${
-                        item.badgeColor || 'bg-neutral-200 text-neutral-800'
+                      className={`text-[10px] px-1.5 py-0.5 rounded-full font-bold tabular-nums ${
+                        activeTab === item.id
+                          ? 'bg-white text-neutral-900'
+                          : item.badgeColor || 'bg-neutral-200 text-neutral-800'
                       }`}
                     >
                       {item.badge}
@@ -182,11 +230,67 @@ export const AdminLayout: React.FC = () => {
               ))}
             </div>
           </div>
-        </div>
+        </nav>
       </header>
 
       {/* Main Admin Content Area */}
       <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
+        {/* Permanent Cloud Sync Notice (Admin Only) */}
+        {!isFirebaseAdmin ? (
+          <div className="bg-white border border-neutral-200/90 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start gap-3 min-w-0">
+              <div className="w-9 h-9 rounded-xl bg-neutral-100 text-neutral-700 flex items-center justify-center shrink-0">
+                <Cloud className="w-4 h-4" />
+              </div>
+              <div className="min-w-0">
+                <p className="text-xs font-bold text-neutral-900">
+                  Conecte sua conta Google para publicar alterações permanentemente
+                </p>
+                <p className="text-xs text-neutral-500 mt-0.5 leading-relaxed">
+                  {syncMessage ||
+                    'Com a conta Google conectada, produtos e configurações ficam salvos na nuvem para todos os visitantes da loja.'}
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              id="btn-admin-connect-cloud"
+              onClick={handleConnectGoogleAndSync}
+              disabled={syncBusy}
+              className="h-9 px-4 rounded-xl bg-neutral-900 hover:bg-neutral-800 text-white text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer shrink-0 whitespace-nowrap disabled:opacity-60"
+            >
+              {syncBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Cloud className="w-3.5 h-3.5" />}
+              <span>{syncBusy ? 'Conectando...' : 'Conectar Google e Publicar'}</span>
+            </button>
+          </div>
+        ) : (
+          <div className="bg-white border border-neutral-200/80 rounded-2xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            <div className="flex items-center gap-2.5 text-xs text-neutral-600 min-w-0">
+              <Check className="w-4 h-4 text-emerald-600 shrink-0" />
+              <span className="truncate">
+                {syncMessage || (
+                  <>
+                    Salvamento permanente ativo na nuvem
+                    {firebaseUser?.email ? ` (${firebaseUser.email})` : ''}.
+                  </>
+                )}
+              </span>
+            </div>
+
+            <button
+              type="button"
+              id="btn-admin-sync-now"
+              onClick={handleManualCloudSync}
+              disabled={syncBusy}
+              className="h-8 px-3 rounded-lg border border-neutral-200 bg-neutral-50 hover:bg-neutral-100 text-neutral-700 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer shrink-0 whitespace-nowrap disabled:opacity-60"
+            >
+              {syncBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Cloud className="w-3.5 h-3.5" />}
+              <span>{syncBusy ? 'Sincronizando...' : 'Sincronizar tudo agora'}</span>
+            </button>
+          </div>
+        )}
+
         {activeTab === 'dashboard' && (
           <AdminDashboard onNavigateToTab={(tab) => setActiveTab(tab as AdminTab)} />
         )}
@@ -199,9 +303,7 @@ export const AdminLayout: React.FC = () => {
           />
         )}
         {activeTab === 'categories' && <AdminCategories />}
-        {activeTab === 'stock' && (
-          <AdminStock initialSearchTerm={stockSearchTarget} />
-        )}
+        {activeTab === 'stock' && <AdminStock initialSearchTerm={stockSearchTarget} />}
         {activeTab === 'orders' && <AdminOrders />}
         {activeTab === 'notifications' && <AdminNotifications />}
         {activeTab === 'csv' && <AdminCsv />}

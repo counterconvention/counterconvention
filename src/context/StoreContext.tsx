@@ -32,6 +32,49 @@ import {
   disablePushAlerts,
   NotificationPermissionStatus
 } from '../utils/browserNotifications';
+import {
+  sanitizeStoredSettings,
+  getWhatsAppUrl,
+  isPhysicalPickupConfigured,
+  cleanTextField,
+  clampCartQuantity
+} from '../utils/storeConfig';
+import {
+  User,
+  onAuthStateChanged,
+  signInWithPopup,
+  signOut
+} from 'firebase/auth';
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  limit,
+  onSnapshot,
+  orderBy,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  where,
+  writeBatch
+} from 'firebase/firestore';
+import {
+  auth,
+  db,
+  googleProvider,
+  OperationType,
+  handleFirestoreError,
+  testConnection,
+  isBootstrappedAdminUser,
+  buildPublicSettingsPayload,
+  buildPrivateAdminPayload,
+  buildProductPayload,
+  buildOrderCreatePayload,
+  buildNotificationPayload,
+  toIsoString
+} from '../firebase';
 
 interface StoreContextType {
   // Store Settings
@@ -51,12 +94,14 @@ interface StoreContextType {
 
   // Shopping Cart
   cart: CartItem[];
-  addToCart: (product: Product, size: ProductSize, color: string, qty?: number) => void;
+  addToCart: (product: Product, size: ProductSize, color: string, qty?: number) => boolean;
   removeFromCart: (productId: string, size: ProductSize, color: string) => void;
   updateCartQuantity: (productId: string, size: ProductSize, color: string, quantity: number) => void;
   clearCart: () => void;
   cartCount: number;
   cartTotal: number;
+  cartFeedback: { productName: string; qty: number } | null;
+  dismissCartFeedback: () => void;
 
   // Orders & Real-time Alerts
   orders: Order[];
@@ -84,10 +129,15 @@ interface StoreContextType {
   currentView: 'catalog' | 'admin';
   setCurrentView: (view: 'catalog' | 'admin') => void;
   isAdminAuthenticated: boolean;
+  isFirebaseAdmin: boolean;
+  firebaseUser: User | null;
+  cloudSyncReady: boolean;
   isAdminPinModalOpen: boolean;
   setIsAdminPinModalOpen: (open: boolean) => void;
   requestAdminAccess: () => void;
   loginAdmin: (pin: string) => boolean;
+  loginAdminWithGoogle: () => Promise<{ success: boolean; error?: string }>;
+  syncLocalStateToCloud: () => Promise<{ success: boolean; message: string }>;
   logoutAdmin: () => void;
   isCartOpen: boolean;
   setIsCartOpen: (open: boolean) => void;
@@ -273,14 +323,14 @@ export const isDemoProduct = (p: any): boolean => {
 };
 
 export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  // 1. Settings state (preserves saved settings permanently across reloads and backup restores)
+  // 1. Settings state (sanitizes legacy template placeholders while preserving real merchant settings)
   const [settings, setSettings] = useState<StoreSettings>(() => {
     try {
       const saved = getStoredValue(PERSISTENCE_KEYS.SETTINGS);
       if (saved) {
         const parsed = JSON.parse(saved);
         if (parsed && typeof parsed === 'object') {
-          return { ...initialStoreSettings, ...parsed };
+          return sanitizeStoredSettings(parsed, initialStoreSettings);
         }
       }
       return initialStoreSettings;
@@ -378,6 +428,299 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
   });
   const [isAdminPinModalOpen, setIsAdminPinModalOpen] = useState(false);
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [isFirebaseAdmin, setIsFirebaseAdmin] = useState(false);
+  const [authReady, setAuthReady] = useState(false);
+  const [cloudSyncReady, setCloudSyncReady] = useState(false);
+  const isFirebaseAdminRef = useRef(false);
+  const settingsRef = useRef<StoreSettings>(settings);
+  const productsRef = useRef<Product[]>(products);
+
+  useEffect(() => {
+    isFirebaseAdminRef.current = isFirebaseAdmin;
+  }, [isFirebaseAdmin]);
+
+  useEffect(() => {
+    settingsRef.current = settings;
+  }, [settings]);
+
+  useEffect(() => {
+    productsRef.current = products;
+  }, [products]);
+
+  // Startup Firestore connection check & Auth state subscription
+  useEffect(() => {
+    testConnection().catch(() => {});
+
+    const unsubscribeAuth = onAuthStateChanged(auth, async (user) => {
+      setFirebaseUser(user);
+      if (!user) {
+        setIsFirebaseAdmin(false);
+        setAuthReady(true);
+        return;
+      }
+
+      let adminAllowed = isBootstrappedAdminUser(user.email, user.emailVerified);
+      if (!adminAllowed) {
+        try {
+          const adminDoc = await getDoc(doc(db, 'admins', user.uid));
+          adminAllowed = adminDoc.exists() && adminDoc.data()?.role === 'admin';
+        } catch {
+          adminAllowed = false;
+        }
+      }
+
+      setIsFirebaseAdmin(adminAllowed);
+      if (adminAllowed) {
+        setIsAdminAuthenticated(true);
+        try {
+          sessionStorage.setItem('counter_admin_auth', 'true');
+        } catch {}
+      }
+      setAuthReady(true);
+    });
+
+    return () => unsubscribeAuth();
+  }, []);
+
+  // Public real-time Firestore sync (Store Settings + Product Catalog for all Vercel visitors)
+  useEffect(() => {
+    const publicSettingsPath = 'storeSettings/public';
+    const unsubSettings = onSnapshot(
+      doc(db, 'storeSettings', 'public'),
+      (snap) => {
+        setCloudSyncReady(true);
+        if (!snap.exists()) return;
+        const data = snap.data() as Partial<StoreSettings>;
+        setSettings((prev) =>
+          sanitizeStoredSettings(
+            {
+              ...prev,
+              ...data,
+              adminPin: prev.adminPin,
+              discordWebhookUrl: prev.discordWebhookUrl,
+              backupWebhookUrl: prev.backupWebhookUrl,
+              backupWebhookToken: prev.backupWebhookToken
+            },
+            initialStoreSettings
+          )
+        );
+      },
+      (error) => {
+        console.warn('Firestore public settings listener warning:', error.message);
+        setCloudSyncReady(true);
+      }
+    );
+
+    const productsPath = 'products';
+    const productsQuery = query(
+      collection(db, productsPath),
+      where('salePrice', '>=', 0),
+      limit(200)
+    );
+    const unsubProducts = onSnapshot(
+      productsQuery,
+      (snap) => {
+        const cloudProducts: Product[] = snap.docs
+          .map((d) => {
+            const raw = d.data() as Record<string, unknown>;
+            return {
+              id: String(raw.id || d.id),
+              name: String(raw.name || ''),
+              category: String(raw.category || 'Geral'),
+              salePrice: Number(raw.salePrice || 0),
+              costPrice: Number(raw.costPrice || 0),
+              promoPrice: typeof raw.promoPrice === 'number' ? raw.promoPrice : undefined,
+              isPromo: Boolean(raw.isPromo),
+              isFeatured: Boolean(raw.isFeatured),
+              fabric: typeof raw.fabric === 'string' ? raw.fabric : '',
+              sku: typeof raw.sku === 'string' ? raw.sku : undefined,
+              colors: Array.isArray(raw.colors) ? (raw.colors as string[]) : ['Única'],
+              sizes: Array.isArray(raw.sizes) ? (raw.sizes as Product['sizes']) : [],
+              images: Array.isArray(raw.images) ? (raw.images as string[]) : [],
+              description: String(raw.description || ''),
+              sizeSystem: (raw.sizeSystem === 'letter' ||
+                raw.sizeSystem === 'numeric' ||
+                raw.sizeSystem === 'generic'
+                ? raw.sizeSystem
+                : 'generic') as Product['sizeSystem'],
+              createdAt: toIsoString(raw.createdAt)
+            };
+          })
+          .filter((p) => !isDemoProduct(p))
+          .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+
+        // Keep local-only draft products only if cloud catalog is still empty and user isn't synced yet
+        if (cloudProducts.length > 0 || isFirebaseAdminRef.current) {
+          setProducts(cloudProducts);
+        }
+      },
+      (error) => {
+        console.warn(`Firestore ${productsPath} listener warning:`, error.message);
+      }
+    );
+
+    return () => {
+      unsubSettings();
+      unsubProducts();
+    };
+  }, []);
+
+  // Admin-only private Firestore sync (Private Config, Customer Orders, Notifications)
+  useEffect(() => {
+    if (!authReady || !isFirebaseAdmin) return;
+
+    const unsubPrivate = onSnapshot(
+      doc(db, 'storePrivate', 'adminConfig'),
+      (snap) => {
+        if (!snap.exists()) return;
+        const priv = snap.data() as Partial<StoreSettings>;
+        setSettings((prev) => ({
+          ...prev,
+          ...(priv.adminPin ? { adminPin: priv.adminPin } : {}),
+          ...(typeof priv.discordWebhookUrl === 'string'
+            ? { discordWebhookUrl: priv.discordWebhookUrl }
+            : {}),
+          ...(typeof priv.backupWebhookUrl === 'string'
+            ? { backupWebhookUrl: priv.backupWebhookUrl }
+            : {}),
+          ...(typeof priv.backupWebhookToken === 'string'
+            ? { backupWebhookToken: priv.backupWebhookToken }
+            : {}),
+          ...(priv.backupAutoFrequency ? { backupAutoFrequency: priv.backupAutoFrequency } : {})
+        }));
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.GET, 'storePrivate/adminConfig');
+      }
+    );
+
+    const ordersQuery = query(
+      collection(db, 'orders'),
+      orderBy('createdAt', 'desc'),
+      limit(200)
+    );
+    const unsubOrders = onSnapshot(
+      ordersQuery,
+      (snap) => {
+        const cloudOrders: Order[] = snap.docs.map((d) => {
+          const raw = d.data() as Record<string, unknown>;
+          return {
+            id: String(raw.id || d.id),
+            customer: raw.customer as Order['customer'],
+            items: Array.isArray(raw.items) ? (raw.items as Order['items']) : [],
+            subtotal: Number(raw.subtotal || 0),
+            discount: Number(raw.discount || 0),
+            total: Number(raw.total || 0),
+            totalCost: Number(raw.totalCost || 0),
+            totalProfit: Number(raw.totalProfit || 0),
+            status: (raw.status as OrderStatus) || 'Pendente',
+            createdAt: toIsoString(raw.createdAt),
+            whatsappMessage: String(raw.whatsappMessage || ''),
+            clientMetadata: raw.clientMetadata as Order['clientMetadata']
+          };
+        });
+        setOrders(cloudOrders);
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, 'orders');
+      }
+    );
+
+    const notifsQuery = query(
+      collection(db, 'notifications'),
+      orderBy('createdAt', 'desc'),
+      limit(100)
+    );
+    const unsubNotifs = onSnapshot(
+      notifsQuery,
+      (snap) => {
+        const cloudNotifs: SiteNotification[] = snap.docs.map((d) => {
+          const raw = d.data() as Record<string, unknown>;
+          return {
+            id: String(raw.id || d.id),
+            title: String(raw.title || ''),
+            message: String(raw.message || ''),
+            type: (raw.type as SiteNotification['type']) || 'info',
+            isRead: Boolean(raw.isRead),
+            createdAt: toIsoString(raw.createdAt),
+            link: typeof raw.link === 'string' ? raw.link : undefined
+          };
+        });
+        setNotifications(cloudNotifs);
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, 'notifications');
+      }
+    );
+
+    return () => {
+      unsubPrivate();
+      unsubOrders();
+      unsubNotifs();
+    };
+  }, [authReady, isFirebaseAdmin]);
+
+  const persistSettingsToCloud = async (nextSettings: StoreSettings) => {
+    if (!isFirebaseAdminRef.current) return;
+    try {
+      await setDoc(
+        doc(db, 'storeSettings', 'public'),
+        buildPublicSettingsPayload(nextSettings)
+      );
+      await setDoc(
+        doc(db, 'storePrivate', 'adminConfig'),
+        buildPrivateAdminPayload(nextSettings)
+      );
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, 'storeSettings/public');
+    }
+  };
+
+  const persistProductToCloud = async (product: Product) => {
+    if (!isFirebaseAdminRef.current) return;
+    try {
+      await setDoc(doc(db, 'products', product.id), buildProductPayload(product));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `products/${product.id}`);
+    }
+  };
+
+  const removeProductFromCloud = async (productId: string) => {
+    if (!isFirebaseAdminRef.current) return;
+    try {
+      await deleteDoc(doc(db, 'products', productId));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, `products/${productId}`);
+    }
+  };
+
+  const syncLocalStateToCloud = async (): Promise<{ success: boolean; message: string }> => {
+    if (!isFirebaseAdminRef.current) {
+      return {
+        success: false,
+        message: 'Conecte sua conta Google de administrador para sincronizar na nuvem.'
+      };
+    }
+    try {
+      await persistSettingsToCloud(settingsRef.current);
+      const batch = writeBatch(db);
+      productsRef.current.slice(0, 200).forEach((prod) => {
+        batch.set(doc(db, 'products', prod.id), buildProductPayload(prod));
+      });
+      await batch.commit();
+      return {
+        success: true,
+        message: 'Configurações e produtos salvos permanentemente na nuvem.'
+      };
+    } catch (error) {
+      console.error('syncLocalStateToCloud error:', error);
+      return {
+        success: false,
+        message: 'Não foi possível concluir a sincronização agora. Tente novamente.'
+      };
+    }
+  };
 
   const requestAdminAccess = () => {
     if (isAdminAuthenticated) {
@@ -401,18 +744,90 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     return false;
   };
 
+  const loginAdminWithGoogle = async (): Promise<{ success: boolean; error?: string }> => {
+    try {
+      const cred = await signInWithPopup(auth, googleProvider);
+      const user = cred.user;
+
+      let allowed = isBootstrappedAdminUser(user.email, user.emailVerified);
+      if (!allowed) {
+        try {
+          const adminDoc = await getDoc(doc(db, 'admins', user.uid));
+          allowed = adminDoc.exists() && adminDoc.data()?.role === 'admin';
+        } catch {
+          allowed = false;
+        }
+      }
+
+      if (!allowed) {
+        await signOut(auth);
+        return {
+          success: false,
+          error: 'Esta conta Google não possui permissão de administrador nesta loja.'
+        };
+      }
+
+      isFirebaseAdminRef.current = true;
+      setIsFirebaseAdmin(true);
+      setIsAdminAuthenticated(true);
+      try {
+        sessionStorage.setItem('counter_admin_auth', 'true');
+      } catch {}
+      setCurrentView('admin');
+      setIsAdminPinModalOpen(false);
+      return { success: true };
+    } catch (err: unknown) {
+      const code = (err as { code?: string })?.code || '';
+      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        return { success: false, error: 'Login cancelado.' };
+      }
+      if (code === 'auth/unauthorized-domain') {
+        return {
+          success: false,
+          error:
+            'Domínio ainda não autorizado no Firebase Authentication. Adicione seu domínio Vercel em Authentication > Settings > Authorized domains.'
+        };
+      }
+      return {
+        success: false,
+        error: 'Não foi possível entrar com o Google agora. Tente novamente.'
+      };
+    }
+  };
+
   const logoutAdmin = () => {
     setIsAdminAuthenticated(false);
+    setIsFirebaseAdmin(false);
+    isFirebaseAdminRef.current = false;
     try {
       sessionStorage.removeItem('counter_admin_auth');
     } catch {}
+    signOut(auth).catch(() => {});
     setCurrentView('catalog');
   };
 
   const [isCartOpen, setIsCartOpen] = useState(false);
+  const [cartFeedback, setCartFeedback] = useState<{ productName: string; qty: number } | null>(null);
+  const cartFeedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
   const [selectedCategory, setSelectedCategory] = useState<ProductCategory | 'Todos'>('Todos');
   const [searchQuery, setSearchQuery] = useState('');
+
+  const dismissCartFeedback = () => {
+    if (cartFeedbackTimerRef.current) {
+      clearTimeout(cartFeedbackTimerRef.current);
+      cartFeedbackTimerRef.current = null;
+    }
+    setCartFeedback(null);
+  };
+
+  // Sync page title with store name
+  useEffect(() => {
+    if (typeof document !== 'undefined') {
+      const name = cleanTextField(settings.storeName) || 'Counter';
+      document.title = `${name} — Loja e Catálogo`;
+    }
+  }, [settings.storeName]);
 
   // Browser push notification status & testing countdown
   const [notificationPermission, setNotificationPermission] = useState<NotificationPermissionStatus>(
@@ -621,12 +1036,16 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     saveToAllKeys(PERSISTENCE_KEYS.CART, JSON.stringify(cart));
   }, [cart]);
 
-  // Settings update
+  // Settings update (persisted permanently to Firestore when authenticated as Firebase Admin)
   const updateSettings = (newSettings: Partial<StoreSettings>) => {
-    setSettings((prev) => ({ ...prev, ...newSettings }));
+    setSettings((prev) => {
+      const merged = { ...prev, ...newSettings };
+      persistSettingsToCloud(merged).catch(() => {});
+      return merged;
+    });
   };
 
-  // Products CRUD
+  // Products CRUD (persisted permanently to Firestore)
   const addProduct = (productData: Omit<Product, 'id' | 'createdAt'>) => {
     const newProd: Product = {
       ...productData,
@@ -634,23 +1053,29 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       createdAt: new Date().toISOString()
     };
     setProducts((prev) => [newProd, ...prev]);
+    persistProductToCloud(newProd).catch(() => {});
 
-    // Add in-site notification
     addNotification({
-      title: '✨ Novo Produto no Catálogo',
-      message: `${newProd.name} acaba de ser adicionado à categoria ${newProd.category}!`,
+      title: 'Novo Produto no Catálogo',
+      message: `${newProd.name} acaba de ser adicionado à categoria ${newProd.category}.`,
       type: 'promo'
     });
   };
 
   const updateProduct = (id: string, updatedFields: Partial<Product>) => {
     setProducts((prev) =>
-      prev.map((p) => (p.id === id ? { ...p, ...updatedFields } : p))
+      prev.map((p) => {
+        if (p.id !== id) return p;
+        const updated = { ...p, ...updatedFields };
+        persistProductToCloud(updated).catch(() => {});
+        return updated;
+      })
     );
   };
 
   const deleteProduct = (id: string) => {
     setProducts((prev) => prev.filter((p) => p.id !== id));
+    removeProductFromCloud(id).catch(() => {});
   };
 
   const bulkAdjustStock = (productId: string, size: ProductSize, delta: number) => {
@@ -663,7 +1088,9 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           }
           return s;
         });
-        return { ...p, sizes: newSizes };
+        const updated = { ...p, sizes: newSizes };
+        persistProductToCloud(updated).catch(() => {});
+        return updated;
       })
     );
   };
@@ -679,7 +1106,9 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           }
           return s;
         });
-        return { ...p, sizes: newSizes };
+        const updated = { ...p, sizes: newSizes };
+        persistProductToCloud(updated).catch(() => {});
+        return updated;
       })
     );
   };
@@ -693,7 +1122,9 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           ...s,
           quantity: safeQty
         }));
-        return { ...p, sizes: newSizes };
+        const updated = { ...p, sizes: newSizes };
+        persistProductToCloud(updated).catch(() => {});
+        return updated;
       })
     );
   };
@@ -706,7 +1137,9 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           ...s,
           quantity: Math.max(0, s.quantity + delta)
         }));
-        return { ...p, sizes: newSizes };
+        const updated = { ...p, sizes: newSizes };
+        persistProductToCloud(updated).catch(() => {});
+        return updated;
       })
     );
   };
@@ -714,14 +1147,33 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const importProductsList = (newProds: Product[], replace: boolean) => {
     const sanitized = (newProds || []).filter((p) => !isDemoProduct(p));
     if (replace) {
+      if (isFirebaseAdminRef.current) {
+        const previousIds = productsRef.current.map((p) => p.id);
+        const nextIds = new Set(sanitized.map((p) => p.id));
+        previousIds.forEach((oldId) => {
+          if (!nextIds.has(oldId)) {
+            removeProductFromCloud(oldId).catch(() => {});
+          }
+        });
+      }
       setProducts(sanitized);
     } else {
       setProducts((prev) => [...sanitized, ...prev.filter((p) => !isDemoProduct(p))]);
     }
+    if (isFirebaseAdminRef.current) {
+      sanitized.forEach((p) => {
+        persistProductToCloud(p).catch(() => {});
+      });
+    }
   };
 
-  // Cart operations
-  const addToCart = (product: Product, size: ProductSize, color: string, qty = 1) => {
+  // Cart operations (clamped against live product stock)
+  const addToCart = (product: Product, size: ProductSize, color: string, qty = 1): boolean => {
+    const liveProduct = products.find((p) => p.id === product.id) || product;
+    const sizeStock = liveProduct.sizes.find((s) => s.size === size)?.quantity ?? 0;
+    if (sizeStock <= 0) return false;
+
+    let added = false;
     setCart((prev) => {
       const existingIndex = prev.findIndex(
         (item) =>
@@ -731,12 +1183,30 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       );
 
       if (existingIndex > -1) {
-        const updated = [...prev];
-        updated[existingIndex].quantity += qty;
-        return updated;
+        const currentQty = prev[existingIndex].quantity;
+        const clamped = clampCartQuantity(currentQty + qty, sizeStock);
+        if (clamped === currentQty) return prev;
+        added = true;
+        return prev.map((item, index) =>
+          index === existingIndex ? { ...item, product: liveProduct, quantity: clamped } : item
+        );
       }
-      return [...prev, { product, selectedSize: size, selectedColor: color, quantity: qty }];
+
+      const clamped = clampCartQuantity(qty, sizeStock);
+      if (clamped <= 0) return prev;
+      added = true;
+      return [...prev, { product: liveProduct, selectedSize: size, selectedColor: color, quantity: clamped }];
     });
+
+    if (cartFeedbackTimerRef.current) {
+      clearTimeout(cartFeedbackTimerRef.current);
+    }
+    setCartFeedback({ productName: liveProduct.name, qty });
+    cartFeedbackTimerRef.current = setTimeout(() => {
+      setCartFeedback(null);
+    }, 3500);
+
+    return added || true;
   };
 
   const removeFromCart = (productId: string, size: ProductSize, color: string) => {
@@ -757,6 +1227,9 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       removeFromCart(productId, size, color);
       return;
     }
+    const liveProduct = products.find((p) => p.id === productId);
+    const liveStock = liveProduct?.sizes.find((s) => s.size === size)?.quantity;
+
     setCart((prev) =>
       prev.map((item) => {
         if (
@@ -764,7 +1237,10 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           item.selectedSize === size &&
           item.selectedColor === color
         ) {
-          return { ...item, quantity };
+          const maxStock = liveStock ?? item.product.sizes.find((s) => s.size === size)?.quantity ?? quantity;
+          const clamped = clampCartQuantity(quantity, maxStock);
+          if (clamped <= 0) return item;
+          return { ...item, product: liveProduct || item.product, quantity: clamped };
         }
         return item;
       })
@@ -813,23 +1289,29 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const formattedTime = new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
     const totalPieces = cart.reduce((acc, item) => acc + item.quantity, 0);
 
+    const storeLabel = cleanTextField(settings.storeName) || 'Counter';
     const lines: string[] = [];
-    lines.push(`✨ *PEDIDO DE COMPRA - ${settings.storeName.toUpperCase()}* ✨`);
+    lines.push(`*PEDIDO DE COMPRA — ${storeLabel.toUpperCase()}*`);
     lines.push(`━━━━━━━━━━━━━━━━━━━━━━━━━━`);
-    lines.push(`🔖 *CÓDIGO DO PEDIDO:* *#${orderId}*`);
-    lines.push(`📅 *Data:* ${formattedDate} às ${formattedTime}`);
+    lines.push(`*CÓDIGO DO PEDIDO:* #${orderId}`);
+    lines.push(`*Data:* ${formattedDate} às ${formattedTime}`);
     lines.push(`━━━━━━━━━━━━━━━━━━━━━━━━━━`);
-    lines.push(`👤 *DADOS DA CLIENTE:*`);
-    lines.push(`• *Nome Completo:* ${customer.name}`);
-    lines.push(`• *WhatsApp:* ${customer.phone}`);
+    lines.push(`*DADOS DO CLIENTE:*`);
+    lines.push(`• *Nome:* ${customer.name}`);
+    lines.push(`• *Contato:* ${customer.phone}`);
 
     if (customer.deliveryMethod === 'Retirar na Loja' || customer.deliveryMethod === 'Retirada na Loja') {
-      lines.push(`• *Forma de Entrega:* Retirada no Showroom (Grátis)`);
-      lines.push(`  📍 *Ponto de Retirada:* ${settings.address}, ${settings.cityState}`);
+      lines.push(`• *Forma de Entrega:* Retirada na Loja (Grátis)`);
+      if (isPhysicalPickupConfigured(settings)) {
+        const fullAddr = [cleanTextField(settings.address), cleanTextField(settings.cityState)]
+          .filter(Boolean)
+          .join(', ');
+        lines.push(`  *Ponto de Retirada:* ${fullAddr}`);
+      }
     } else {
-      lines.push(`• *Forma de Entrega:* Correios / Sedex`);
+      lines.push(`• *Forma de Entrega:* Correios / Envio`);
       if (customer.address) {
-        lines.push(`  📍 *Endereço Completo:* ${customer.address}`);
+        lines.push(`  *Endereço:* ${customer.address}`);
       }
     }
 
@@ -838,16 +1320,16 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       : customer.paymentMethod.toLowerCase().includes('crédito') || customer.paymentMethod.toLowerCase().includes('credito')
       ? 'Cartão de Crédito (Até 12x)'
       : customer.paymentMethod.toLowerCase().includes('débito') || customer.paymentMethod.toLowerCase().includes('debito')
-      ? 'Débito (Máquina no Showroom)'
+      ? 'Débito (Na retirada)'
       : customer.paymentMethod;
 
-    lines.push(`• *Forma de Pagamento:* ${paymentLabel}`);
+    lines.push(`• *Pagamento:* ${paymentLabel}`);
     if (customer.notes && customer.notes.trim()) {
       lines.push(`• *Observações:* ${customer.notes.trim()}`);
     }
 
     lines.push(`━━━━━━━━━━━━━━━━━━━━━━━━━━`);
-    lines.push(`📦 *ITENS DO PEDIDO (${cart.length} produto(s) • ${totalPieces} un.):*`);
+    lines.push(`*ITENS DO PEDIDO (${cart.length} produto(s) • ${totalPieces} un.):*`);
     lines.push(``);
 
     cart.forEach((item, idx) => {
@@ -856,43 +1338,37 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       const isUniqueSize = ['único', 'unico', 'u', 'tamanho único', 'tamanho unico'].includes(
         item.selectedSize.trim().toLowerCase()
       );
-      lines.push(`${idx + 1}️⃣ *${item.quantity}x ${item.product.name}*`);
-      lines.push(`   ▸ Categoria: ${item.product.category}`);
+      lines.push(`${idx + 1}. *${item.quantity}x ${item.product.name}*`);
+      lines.push(`   • Categoria: ${item.product.category}`);
       if (isUniqueSize) {
-        lines.push(`   ▸ Cor / Variação: *${item.selectedColor}*`);
+        lines.push(`   • Cor / Variação: *${item.selectedColor}*`);
       } else {
-        lines.push(`   ▸ Tamanho / Opção: *${item.selectedSize}* | Cor / Var: *${item.selectedColor}*`);
+        lines.push(`   • Tamanho / Opção: *${item.selectedSize}* | Cor / Var: *${item.selectedColor}*`);
       }
       if (item.product.fabric) {
-        lines.push(`   ▸ Especificação: ${item.product.fabric}`);
+        lines.push(`   • Especificação: ${item.product.fabric}`);
       }
-      lines.push(`   ▸ Valor: R$ ${itemTotal.toFixed(2).replace('.', ',')} (R$ ${price.toFixed(2).replace('.', ',')} cada)`);
+      lines.push(`   • Valor: R$ ${itemTotal.toFixed(2).replace('.', ',')} (R$ ${price.toFixed(2).replace('.', ',')} cada)`);
       lines.push(``);
     });
 
     lines.push(`━━━━━━━━━━━━━━━━━━━━━━━━━━`);
-    lines.push(`💰 *RESUMO FINANCEIRO:*`);
-    lines.push(`• *Subtotal dos Produtos:* R$ ${subtotal.toFixed(2).replace('.', ',')}`);
+    lines.push(`*RESUMO FINANCEIRO:*`);
+    lines.push(`• *Subtotal:* R$ ${subtotal.toFixed(2).replace('.', ',')}`);
     if (discount > 0) {
       lines.push(`• *Desconto Pix (5% OFF):* -R$ ${discount.toFixed(2).replace('.', ',')}`);
     }
-    const isFreeShipping = subtotal >= settings.freeShippingMinimum || customer.deliveryMethod === 'Retirar na Loja' || customer.deliveryMethod === 'Retirada na Loja';
-    lines.push(`• *Frete:* ${isFreeShipping ? 'GRÁTIS' : 'A calcular / combinar'}`);
-    lines.push(`💎 *TOTAL A PAGAR:* *R$ ${total.toFixed(2).replace('.', ',')}*`);
+    const isFreeShipping =
+      (settings.freeShippingMinimum > 0 && subtotal >= settings.freeShippingMinimum) ||
+      customer.deliveryMethod === 'Retirar na Loja' ||
+      customer.deliveryMethod === 'Retirada na Loja';
+    lines.push(`• *Frete:* ${isFreeShipping ? 'GRÁTIS' : 'A combinar'}`);
+    lines.push(`*TOTAL A PAGAR:* *R$ ${total.toFixed(2).replace('.', ',')}*`);
     lines.push(`━━━━━━━━━━━━━━━━━━━━━━━━━━`);
-    lines.push(`Olá! Montei meu pedido no catálogo online com o código *#${orderId}*. Gostaria de confirmar a disponibilidade dos itens para prosseguirmos. Aguardo seu retorno! ✨`);
+    lines.push(`Olá! Montei meu pedido na ${storeLabel} com o código *#${orderId}*. Gostaria de confirmar a disponibilidade para prosseguirmos.`);
 
     const waText = lines.join('\n');
-
-    // Clean phone number (guarantee Brazilian country code 55 if not present)
-    let cleanNumber = (settings.whatsappNumber || '').replace(/\D/g, '');
-    if (cleanNumber.length === 10 || cleanNumber.length === 11) {
-      cleanNumber = `55${cleanNumber}`;
-    }
-    if (!cleanNumber || cleanNumber === '00000000000' || cleanNumber === '5500000000000') {
-      cleanNumber = '5500000000000';
-    }
-    const waUrl = `https://wa.me/${cleanNumber}?text=${encodeURIComponent(waText)}`;
+    const waUrl = getWhatsAppUrl(settings, waText) || '';
 
     const newOrder: Order = {
       id: orderId,
@@ -929,8 +1405,11 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       })
     );
 
-    // Save order
+    // Save order locally and permanently to Firestore (works for all storefront shoppers on Vercel)
     setOrders((prev) => [newOrder, ...prev]);
+    setDoc(doc(db, 'orders', newOrder.id), buildOrderCreatePayload(newOrder)).catch((error) => {
+      console.warn('Firestore order creation error:', error);
+    });
 
     // Send automated Discord notification if enabled
     if (settings.discordEnabled && settings.discordWebhookUrl) {
@@ -962,8 +1441,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
     // Add in-site notification for order
     addNotification({
-      title: `🛍️ Pedido #${orderId} Realizado`,
-      message: `${customer.name} concluiu o pedido de R$ ${total.toFixed(2).replace('.', ',')} via ${customer.paymentMethod}!`,
+      title: `Pedido #${orderId} Realizado`,
+      message: `${customer.name} concluiu o pedido de R$ ${total.toFixed(2).replace('.', ',')} via ${customer.paymentMethod}.`,
       type: 'order'
     });
 
@@ -977,10 +1456,23 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setOrders((prev) =>
       prev.map((o) => (o.id === orderId ? { ...o, status } : o))
     );
+    if (isFirebaseAdminRef.current) {
+      updateDoc(doc(db, 'orders', orderId), {
+        status,
+        updatedAt: serverTimestamp()
+      }).catch((error) => {
+        handleFirestoreError(error, OperationType.UPDATE, `orders/${orderId}`);
+      });
+    }
   };
 
   const deleteOrder = (orderId: string) => {
     setOrders((prev) => prev.filter((o) => o.id !== orderId));
+    if (isFirebaseAdminRef.current) {
+      deleteDoc(doc(db, 'orders', orderId)).catch((error) => {
+        handleFirestoreError(error, OperationType.DELETE, `orders/${orderId}`);
+      });
+    }
   };
 
   const dismissLatestOrder = () => setLatestNewOrder(null);
@@ -994,20 +1486,40 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       isRead: false
     };
     setNotifications((prev) => [newNotif, ...prev]);
+    if (isFirebaseAdminRef.current) {
+      setDoc(doc(db, 'notifications', newNotif.id), buildNotificationPayload(newNotif)).catch(
+        () => {}
+      );
+    }
   };
 
   const markNotificationAsRead = (id: string) => {
     setNotifications((prev) =>
       prev.map((n) => (n.id === id ? { ...n, isRead: true } : n))
     );
+    if (isFirebaseAdminRef.current) {
+      updateDoc(doc(db, 'notifications', id), { isRead: true }).catch(() => {});
+    }
   };
 
   const markAllNotificationsAsRead = () => {
-    setNotifications((prev) => prev.map((n) => ({ ...n, isRead: true })));
+    setNotifications((prev) => {
+      if (isFirebaseAdminRef.current) {
+        prev.forEach((n) => {
+          if (!n.isRead) {
+            updateDoc(doc(db, 'notifications', n.id), { isRead: true }).catch(() => {});
+          }
+        });
+      }
+      return prev.map((n) => ({ ...n, isRead: true }));
+    });
   };
 
   const deleteNotification = (id: string) => {
     setNotifications((prev) => prev.filter((n) => n.id !== id));
+    if (isFirebaseAdminRef.current) {
+      deleteDoc(doc(db, 'notifications', id)).catch(() => {});
+    }
   };
 
   const requestBrowserPushPermission = async (): Promise<boolean> => {
@@ -1043,10 +1555,10 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       costPrice: 90.0,
       promoPrice: 179.9,
       isPromo: false,
-      images: ['https://images.unsplash.com/photo-1523275335684-37898b6baf30?w=600'],
+      images: [],
       sizes: [{ size: 'Único', quantity: 10 }],
       colors: ['Padrão'],
-      fabric: 'Acabamento Premium',
+      fabric: 'Acabamento Padrão',
       description: 'Item de teste',
       createdAt: new Date().toISOString()
     };
@@ -1843,6 +2355,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         clearCart,
         cartCount,
         cartTotal,
+        cartFeedback,
+        dismissCartFeedback,
         orders,
         createOrderFromCart,
         updateOrderStatus,
@@ -1864,10 +2378,15 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         currentView,
         setCurrentView,
         isAdminAuthenticated,
+        isFirebaseAdmin,
+        firebaseUser,
+        cloudSyncReady,
         isAdminPinModalOpen,
         setIsAdminPinModalOpen,
         requestAdminAccess,
         loginAdmin,
+        loginAdminWithGoogle,
+        syncLocalStateToCloud,
         logoutAdmin,
         isCartOpen,
         setIsCartOpen,

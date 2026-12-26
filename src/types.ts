@@ -143,38 +143,48 @@ export interface SiteNotification {
   link?: string;
 }
 
+export interface InstagramPost {
+  id: string;
+  imageUrl: string;
+  caption: string;
+  likes?: number;
+  comments?: number;
+  productId?: string;
+}
+
 export interface StoreSettings {
-  storeName: string; // Ex: Replace Store
-  tagline: string; // Ex: Replace your tagline here
+  storeName: string; // Ex: Counter
+  tagline: string; // Ex: Catálogo Oficial
   // Integrações Modulares
   whatsappEnabled: boolean; // Ativa/desativa botões e checkout do WhatsApp
-  whatsappNumber: string; // Ex: 5500000000000
-  whatsappDisplay: string; // Ex: (00) 00000-0000
+  whatsappNumber: string;
+  whatsappDisplay: string;
   instagramEnabled: boolean; // Ativa/desativa módulo e links do Instagram
-  instagramUser: string; // Ex: replace.profile
-  instagramUrl: string; // Ex: https://instagram.com/replace.profile
-  instagramFollowers: string; // Ex: 0k
-  instagramPostsCount: number; // Ex: 0
-  instagramBio: string; // Ex: replace here bio
+  instagramUser: string;
+  instagramUrl: string;
+  instagramFollowers: string;
+  instagramPostsCount: number;
+  instagramBio: string;
+  instagramPosts?: InstagramPost[]; // Galeria configurada no painel admin
   discordEnabled: boolean; // Ativa/desativa módulo e links do Discord
-  discordUrl: string; // Ex: https://discord.gg/replace
-  discordServerName: string; // Ex: Replace Community
-  discordDisplay: string; // Ex: Discord Oficial
+  discordUrl: string;
+  discordServerName: string;
+  discordDisplay: string;
   discordWebhookUrl?: string; // Webhook opcional para notificações automáticas de novos pedidos
   // Informações de Contato e Localização
-  email: string; // Ex: replace@email.com
-  landline: string; // Ex: (00) 0000-0000
-  address: string; // Ex: Replace Address, 000 - Center
-  cityState: string; // Ex: Replace City - ST, CEP 00000-000
-  googleMapsUrl: string; // Ex: https://maps.google.com/?q=0,0
-  openingHours: string; // Ex: Segunda a Sexta: 00:00 às 00:00
-  pixKey: string; // Ex: replace-pix-key
+  email: string;
+  landline: string;
+  address: string;
+  cityState: string;
+  googleMapsUrl: string;
+  openingHours: string;
+  pixKey: string;
   freeShippingMinimum: number;
   bannerEnabled: boolean;
   bannerText: string;
   lowStockThreshold: number; // Alerta de estoque baixo
   adminPin?: string; // PIN secreto para painel admin (padrão: 9000)
-  categories?: string[]; // Categorias genéricas customizadas
+  categories?: string[]; // Categorias customizadas
   currencySymbol?: string; // Ex: R$
   nicheDescription?: string; // Descrição do segmento da loja
   catalogSubtitle?: string; // Subtítulo / mensagem de boas-vindas do catálogo

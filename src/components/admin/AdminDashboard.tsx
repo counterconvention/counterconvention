@@ -11,8 +11,14 @@ import {
   ArrowUpRight,
   PieChart as PieIcon,
   BarChart3,
-  AlertTriangle
+  CheckCircle2,
+  ArrowRight
 } from 'lucide-react';
+import {
+  getConfiguredFloatingChannels,
+  isAddressConfigured,
+  isInstagramConfigured
+} from '../../utils/storeConfig';
 
 interface Props {
   onNavigateToTab?: (tab: string) => void;
@@ -191,8 +197,86 @@ export const AdminDashboard: React.FC<Props> = ({ onNavigateToTab }) => {
     };
   });
 
+  const setupSteps = [
+    {
+      id: 'products',
+      label: 'Cadastrar produtos no catálogo',
+      done: products.length > 0,
+      actionLabel: 'Cadastrar produto',
+      targetTab: 'products'
+    },
+    {
+      id: 'channels',
+      label: 'Configurar canais de atendimento (WhatsApp, E-mail ou Redes)',
+      done: getConfiguredFloatingChannels(settings).length > 0,
+      actionLabel: 'Configurar canais',
+      targetTab: 'settings'
+    },
+    {
+      id: 'location-ig',
+      label: 'Configurar ponto de atendimento ou galeria do Instagram',
+      done: isAddressConfigured(settings) || isInstagramConfigured(settings),
+      actionLabel: 'Personalizar loja',
+      targetTab: 'settings'
+    }
+  ];
+  const pendingSetupSteps = setupSteps.filter((s) => !s.done);
+
   return (
     <div className="space-y-6 animate-in fade-in duration-200">
+      {/* Quick Onboarding Checklist (hidden once configured) */}
+      {pendingSetupSteps.length > 0 && onNavigateToTab && (
+        <div className="bg-white p-5 rounded-2xl border border-neutral-200/80 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-bold text-neutral-900">
+                Configuração inicial da {settings.storeName || 'Counter'}
+              </h2>
+              <p className="text-xs text-neutral-500">
+                Os canais, contatos e a galeria do Instagram aparecem automaticamente na loja conforme você configura.
+              </p>
+            </div>
+            <span className="text-xs font-semibold text-neutral-600 tabular-nums">
+              {setupSteps.length - pendingSetupSteps.length} de {setupSteps.length} concluídos
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+            {setupSteps.map((step) => (
+              <div
+                key={step.id}
+                className={`p-3 rounded-xl border flex items-center justify-between gap-3 text-xs ${
+                  step.done
+                    ? 'bg-neutral-50 border-neutral-200/70 text-neutral-500'
+                    : 'bg-white border-neutral-200 text-neutral-900'
+                }`}
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <CheckCircle2
+                    className={`w-4 h-4 shrink-0 ${
+                      step.done ? 'text-emerald-600' : 'text-neutral-300'
+                    }`}
+                  />
+                  <span className={step.done ? 'line-through' : 'font-medium'}>
+                    {step.label}
+                  </span>
+                </div>
+                {!step.done && (
+                  <button
+                    type="button"
+                    onClick={() => onNavigateToTab(step.targetTab)}
+                    className="text-xs font-semibold text-neutral-900 hover:underline inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                  >
+                    <span>Ir</span>
+                    <ArrowRight className="w-3 h-3" />
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* KPI Cards Grid */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         {/* Card 1: Faturamento Total */}

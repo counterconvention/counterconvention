@@ -1,0 +1,317 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 0: Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Global Hardened Primitives ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedSignedIn() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isVerifiedSignedIn() && (
+        request.auth.token.email == 'setemeiadoisotan@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isOptionalString(data, field, maxLen) {
+      return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isOptionalBool(data, field) {
+      return !(field in data) || data[field] is bool;
+    }
+
+    function isOptionalNumber(data, field, minVal, maxVal) {
+      return !(field in data) || (data[field] is number && data[field] >= minVal && data[field] <= maxVal);
+    }
+
+    function isOptionalBoundedList(data, field, maxItems) {
+      return !(field in data) || (data[field] is list && data[field].size() <= maxItems);
+    }
+
+    // --- Validation Blueprints ---
+    function isValidStorePublicSettings(data) {
+      return data.keys().hasAll(['storeName', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'storeName', 'tagline', 'nicheDescription', 'catalogSubtitle', 'currencySymbol',
+          'bannerEnabled', 'bannerText',
+          'whatsappEnabled', 'whatsappNumber', 'whatsappDisplay',
+          'instagramEnabled', 'instagramUser', 'instagramUrl',
+          'instagramBio', 'instagramFollowers', 'instagramPostsCount', 'instagramPosts',
+          'discordEnabled', 'discordUrl', 'discordServerName', 'discordDisplay',
+          'email', 'landline', 'address', 'cityState', 'openingHours', 'googleMapsUrl',
+          'freeShippingMinimum', 'pixKey', 'lowStockThreshold', 'categories', 'updatedAt'
+        ]) &&
+        data.storeName is string && data.storeName.size() >= 1 && data.storeName.size() <= 100 &&
+        data.updatedAt is timestamp &&
+        isOptionalString(data, 'tagline', 200) &&
+        isOptionalString(data, 'nicheDescription', 160) &&
+        isOptionalString(data, 'catalogSubtitle', 400) &&
+        isOptionalString(data, 'currencySymbol', 10) &&
+        isOptionalBool(data, 'bannerEnabled') &&
+        isOptionalString(data, 'bannerText', 220) &&
+        isOptionalBool(data, 'whatsappEnabled') &&
+        isOptionalString(data, 'whatsappNumber', 30) &&
+        isOptionalString(data, 'whatsappDisplay', 40) &&
+        isOptionalBool(data, 'instagramEnabled') &&
+        isOptionalString(data, 'instagramUser', 80) &&
+        isOptionalString(data, 'instagramUrl', 300) &&
+        isOptionalString(data, 'instagramBio', 400) &&
+        isOptionalString(data, 'instagramFollowers', 40) &&
+        isOptionalNumber(data, 'instagramPostsCount', 0, 1000000) &&
+        isOptionalBoundedList(data, 'instagramPosts', 20) &&
+        isOptionalBool(data, 'discordEnabled') &&
+        isOptionalString(data, 'discordUrl', 300) &&
+        isOptionalString(data, 'discordServerName', 100) &&
+        isOptionalString(data, 'discordDisplay', 100) &&
+        isOptionalString(data, 'email', 160) &&
+        isOptionalString(data, 'landline', 40) &&
+        isOptionalString(data, 'address', 240) &&
+        isOptionalString(data, 'cityState', 120) &&
+        isOptionalString(data, 'openingHours', 160) &&
+        isOptionalString(data, 'googleMapsUrl', 400) &&
+        isOptionalNumber(data, 'freeShippingMinimum', 0, 1000000) &&
+        isOptionalString(data, 'pixKey', 160) &&
+        isOptionalNumber(data, 'lowStockThreshold', 0, 10000) &&
+        isOptionalBoundedList(data, 'categories', 50);
+    }
+
+    function isValidStoreAdminPrivateConfig(data) {
+      return data.keys().hasAll(['updatedAt']) &&
+        data.keys().hasOnly([
+          'adminPin', 'discordWebhookUrl', 'backupWebhookUrl',
+          'backupWebhookToken', 'backupAutoFrequency', 'updatedAt'
+        ]) &&
+        data.updatedAt is timestamp &&
+        isOptionalString(data, 'adminPin', 32) &&
+        isOptionalString(data, 'discordWebhookUrl', 400) &&
+        isOptionalString(data, 'backupWebhookUrl', 400) &&
+        isOptionalString(data, 'backupWebhookToken', 200) &&
+        (!('backupAutoFrequency' in data) || data.backupAutoFrequency in ['manual', 'daily', 'weekly']);
+    }
+
+    function isValidProduct(data, productId) {
+      return data.keys().hasAll(['id', 'name', 'category', 'salePrice', 'colors', 'sizes', 'images', 'description', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'id', 'name', 'category', 'salePrice', 'costPrice', 'promoPrice',
+          'isPromo', 'isFeatured', 'fabric', 'sku', 'colors', 'sizes', 'images',
+          'description', 'sizeSystem', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id == productId &&
+        isValidId(data.id) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 160 &&
+        data.category is string && data.category.size() >= 1 && data.category.size() <= 80 &&
+        data.salePrice is number && data.salePrice >= 0 && data.salePrice <= 1000000 &&
+        isOptionalNumber(data, 'costPrice', 0, 1000000) &&
+        isOptionalNumber(data, 'promoPrice', 0, 1000000) &&
+        isOptionalBool(data, 'isPromo') &&
+        isOptionalBool(data, 'isFeatured') &&
+        isOptionalString(data, 'fabric', 160) &&
+        isOptionalString(data, 'sku', 80) &&
+        data.colors is list && data.colors.size() <= 20 &&
+        (data.colors.size() == 0 || data.colors[0] is string) &&
+        data.sizes is list && data.sizes.size() <= 20 &&
+        (data.sizes.size() == 0 || data.sizes[0] is map) &&
+        data.images is list && data.images.size() <= 10 &&
+        (data.images.size() == 0 || data.images[0] is string) &&
+        data.description is string && data.description.size() <= 2000 &&
+        (!('sizeSystem' in data) || data.sizeSystem in ['letter', 'numeric', 'generic']) &&
+        data.createdAt is string && data.createdAt.size() <= 64 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidOrderCustomer(customer) {
+      return customer is map &&
+        customer.keys().hasAll(['name', 'phone', 'deliveryMethod', 'paymentMethod']) &&
+        customer.keys().hasOnly(['name', 'phone', 'deliveryMethod', 'address', 'paymentMethod', 'notes']) &&
+        customer.name is string && customer.name.size() >= 1 && customer.name.size() <= 120 &&
+        customer.phone is string && customer.phone.size() >= 6 && customer.phone.size() <= 30 &&
+        customer.deliveryMethod in ['Retirar na Loja', 'Correios', 'Retirada na Loja', 'Correios/Sedex', 'Motoboy Express', 'Entrega Padrão', 'Envio Digital'] &&
+        customer.paymentMethod in ['Pix (5% OFF)', 'Cartão de Crédito (Até 12x)', 'Débito', 'Pix', 'Cartão de Crédito', 'Dinheiro', 'A Combinar'] &&
+        isOptionalString(customer, 'address', 300) &&
+        isOptionalString(customer, 'notes', 500);
+    }
+
+    function isValidOrder(data, orderId) {
+      return data.keys().hasAll(['id', 'items', 'subtotal', 'discount', 'total', 'totalCost', 'totalProfit', 'customer', 'status', 'whatsappMessage', 'createdAt']) &&
+        data.keys().hasOnly([
+          'id', 'items', 'subtotal', 'discount', 'total', 'totalCost', 'totalProfit',
+          'customer', 'status', 'whatsappMessage', 'createdAt', 'updatedAt', 'clientMetadata'
+        ]) &&
+        data.id == orderId &&
+        isValidId(data.id) &&
+        data.items is list && data.items.size() >= 1 && data.items.size() <= 50 &&
+        data.items[0] is map &&
+        data.subtotal is number && data.subtotal >= 0 && data.subtotal <= 10000000 &&
+        data.discount is number && data.discount >= 0 && data.discount <= 10000000 &&
+        data.total is number && data.total >= 0 && data.total <= 10000000 &&
+        data.totalCost is number && data.totalCost >= 0 && data.totalCost <= 10000000 &&
+        data.totalProfit is number && data.totalProfit >= -10000000 && data.totalProfit <= 10000000 &&
+        isValidOrderCustomer(data.customer) &&
+        data.status in ['Pendente', 'Em Separação', 'Concluído', 'Cancelado'] &&
+        data.whatsappMessage is string && data.whatsappMessage.size() <= 6000 &&
+        data.createdAt is timestamp &&
+        (!('updatedAt' in data) || data.updatedAt is timestamp) &&
+        (!('clientMetadata' in data) || data.clientMetadata is map);
+    }
+
+    function isValidNotification(data, notifId) {
+      return data.keys().hasAll(['id', 'title', 'message', 'type', 'isRead', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'title', 'message', 'type', 'isRead', 'link', 'createdAt']) &&
+        data.id == notifId &&
+        isValidId(data.id) &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
+        data.message is string && data.message.size() >= 1 && data.message.size() <= 600 &&
+        data.type in ['promo', 'order', 'alert', 'info'] &&
+        data.isRead is bool &&
+        isOptionalString(data, 'link', 300) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidAdminUser(data) {
+      return data.keys().hasAll(['email', 'role', 'createdAt']) &&
+        data.keys().hasOnly(['email', 'role', 'createdAt']) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        data.role == 'admin' &&
+        data.createdAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+
+    // Public Store Settings (read-only for storefront visitors, write for verified admins)
+    match /storeSettings/{docId} {
+      allow get: if docId == 'public';
+      allow create: if isVerifiedSignedIn() && docId == 'public' &&
+        isValidStorePublicSettings(incoming()) &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+      allow update: if isVerifiedSignedIn() && docId == 'public' &&
+        isValidStorePublicSettings(incoming()) &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'storeName', 'tagline', 'nicheDescription', 'catalogSubtitle', 'currencySymbol',
+          'bannerEnabled', 'bannerText',
+          'whatsappEnabled', 'whatsappNumber', 'whatsappDisplay',
+          'instagramEnabled', 'instagramUser', 'instagramUrl',
+          'instagramBio', 'instagramFollowers', 'instagramPostsCount', 'instagramPosts',
+          'discordEnabled', 'discordUrl', 'discordServerName', 'discordDisplay',
+          'email', 'landline', 'address', 'cityState', 'openingHours', 'googleMapsUrl',
+          'freeShippingMinimum', 'pixKey', 'lowStockThreshold', 'categories', 'updatedAt'
+        ]) &&
+        isAdmin();
+      allow delete: if false;
+    }
+
+    // Private Admin Config (strictly isolated from storefront visitors)
+    match /storePrivate/{docId} {
+      allow get: if isAdmin() && docId == 'adminConfig';
+      allow create: if isVerifiedSignedIn() && docId == 'adminConfig' &&
+        isValidStoreAdminPrivateConfig(incoming()) &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+      allow update: if isVerifiedSignedIn() && docId == 'adminConfig' &&
+        isValidStoreAdminPrivateConfig(incoming()) &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'adminPin', 'discordWebhookUrl', 'backupWebhookUrl',
+          'backupWebhookToken', 'backupAutoFrequency', 'updatedAt'
+        ]) &&
+        isAdmin();
+      allow delete: if false;
+    }
+
+    // Public Product Catalog (readable by all shoppers, writable only by verified admins)
+    match /products/{productId} {
+      allow get: if isValidId(productId);
+      allow list: if resource.data.salePrice >= 0;
+      allow create: if isVerifiedSignedIn() && isValidId(productId) &&
+        isValidProduct(incoming(), productId) &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+      allow update: if isVerifiedSignedIn() && isValidId(productId) &&
+        isValidProduct(incoming(), productId) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'category', 'salePrice', 'costPrice', 'promoPrice',
+          'isPromo', 'isFeatured', 'fabric', 'sku', 'colors', 'sizes', 'images',
+          'description', 'sizeSystem', 'updatedAt'
+        ]) &&
+        isAdmin();
+      allow delete: if isVerifiedSignedIn() && isValidId(productId) && isAdmin();
+    }
+
+    // Customer Orders (PII-isolated: public create on checkout, read/list/update/delete strictly admin-only)
+    match /orders/{orderId} {
+      allow get: if isAdmin() && isValidId(orderId);
+      allow list: if isAdmin();
+      allow create: if isValidId(orderId) &&
+        isValidOrder(incoming(), orderId) &&
+        incoming().status == 'Pendente' &&
+        incoming().createdAt == request.time;
+      allow update: if isVerifiedSignedIn() && isValidId(orderId) &&
+        isValidOrder(incoming(), orderId) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) &&
+        isAdmin();
+      allow delete: if isVerifiedSignedIn() && isValidId(orderId) && isAdmin();
+    }
+
+    // Operational Admin Notifications (strictly admin-only)
+    match /notifications/{notificationId} {
+      allow get: if isAdmin() && isValidId(notificationId);
+      allow list: if isAdmin();
+      allow create: if isVerifiedSignedIn() && isValidId(notificationId) &&
+        isValidNotification(incoming(), notificationId) &&
+        incoming().createdAt == request.time &&
+        isAdmin();
+      allow update: if isVerifiedSignedIn() && isValidId(notificationId) &&
+        isValidNotification(incoming(), notificationId) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['isRead']) &&
+        isAdmin();
+      allow delete: if isVerifiedSignedIn() && isValidId(notificationId) && isAdmin();
+    }
+
+    // Admin Registry
+    match /admins/{uid} {
+      allow get: if isSignedIn() && isValidId(uid) && (request.auth.uid == uid || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isVerifiedSignedIn() && isValidId(uid) &&
+        isValidAdminUser(incoming()) &&
+        incoming().createdAt == request.time &&
+        isAdmin();
+      allow update: if isVerifiedSignedIn() && isValidId(uid) &&
+        isValidAdminUser(incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['email', 'role']) &&
+        isAdmin();
+      allow delete: if isVerifiedSignedIn() && isValidId(uid) && isAdmin();
+    }
+  }
+}
